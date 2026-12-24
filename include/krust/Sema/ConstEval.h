@@ -27,9 +27,12 @@ struct ConstValue {
 class ConstEvaluator {
 public:
     using TypeResolverFn = std::function<TypePtr(TypeExpr *)>;
+    using ConstEnsureFn = std::function<bool(const ConstDecl *)>;
+    using EnumEnsureFn = std::function<bool(const EnumDecl *)>;
 
     ConstEvaluator(TypeContext &types, LayoutCalculator &layout, DiagnosticsEngine &diags,
-                   ScopeStack &scopes, TypeResolverFn resolveType);
+                   ScopeStack &scopes, TypeResolverFn resolveType,
+                   ConstEnsureFn ensureConst = {}, EnumEnsureFn ensureEnum = {});
 
     std::optional<ConstValue> eval(const Expr *e, TypePtr expectedType = nullptr);
     bool fitsInIntType(KrustI128 val, TypePtr intTy, bool wasNegated = false, KrustU128 rawUnsigned = 0) const;
@@ -40,6 +43,8 @@ private:
     DiagnosticsEngine &diags_;
     ScopeStack &scopes_;
     TypeResolverFn resolveType_;
+    ConstEnsureFn ensureConst_;
+    EnumEnsureFn ensureEnum_;
 };
 
 } // namespace krust

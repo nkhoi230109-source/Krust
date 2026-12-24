@@ -110,9 +110,9 @@ private:
     DiagnosticsEngine &diags_;
     TargetABI abi_;
 
-    std::unordered_map<std::string, llvm::StructType *> aggTypes_;
-    // Map (aggKey, fieldIdx) -> LLVM struct element index (accounts for inserted padding fields!)
-    std::unordered_map<std::string, std::vector<uint32_t>> aggFieldMap_;
+    std::unordered_map<TypePtr, llvm::StructType *> aggTypes_;
+    // Map (aggType, fieldIdx) -> LLVM struct element index (accounts for inserted padding fields!)
+    std::unordered_map<TypePtr, std::vector<uint32_t>> aggFieldMap_;
     std::unordered_map<std::string, llvm::GlobalVariable *> globals_;
     std::unordered_map<std::string, llvm::Function *> functions_;
     std::unordered_map<std::string, llvm::GlobalVariable *> cstrings_;

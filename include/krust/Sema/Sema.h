@@ -81,6 +81,8 @@ private:
     void resolveStaticAndConstHeaders(TranslationUnit *tu);
     void resolveFnAndImplHeaders(TranslationUnit *tu);
     void computeLayoutsAndConsts(TranslationUnit *tu);
+    bool evalConstDecl(ConstDecl *cd, ConstEvaluator &ev);
+    bool evalEnumDecl(EnumDecl *ed, ConstEvaluator &ev);
     void validateMainFn(const FnDecl *fn);
 
     // Type resolution
@@ -112,7 +114,6 @@ private:
     void checkMethodBody(MethodDecl *m, const std::vector<GenericParam> *allParams = nullptr,
                          const std::vector<GenericArgVal> *allArgs = nullptr);
     void finalizeCurrentFn();
-    void patchTypesDeep(Expr *e, const TypeUnifier &u);
 
     TypePtr checkBlock(Expr *blk, TypePtr expectedType, bool pushNewScope);
     void checkStmt(Stmt *s);
@@ -158,6 +159,8 @@ private:
     std::unordered_map<std::string, EnumDecl *> enums_;
     std::unordered_map<std::string, TypeAliasDecl *> typeAliases_;
     std::unordered_set<std::string> resolvingAliases_;
+    std::unordered_set<const ConstDecl *> evaluatingConsts_;
+    std::unordered_set<const EnumDecl *> evaluatingEnums_;
     std::unordered_map<const StructDecl *, std::vector<ImplMethodEntry>> implMethods_;
     std::vector<ImplBlock *> allImpls_;
     std::vector<StaticDecl *> allStatics_;

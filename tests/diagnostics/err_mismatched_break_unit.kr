@@ -1,0 +1,10 @@
+// EXPECT_ERR: E0301
+
+fn f(c: bool) -> i32 {
+    loop {
+        if c {
+            break;
+        }
+        break 42;
+    }
+}

@@ -1,5 +1,6 @@
 #include "krust/CodeGen/CGModule.h"
 
+#include <llvm/ADT/SmallString.h>
 #include <llvm/IR/Attributes.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <unordered_set>
 
 namespace krust {
 
@@ -23,14 +25,14 @@ CGModule::CGModule(llvm::LLVMContext &llvmCtx, llvm::Module &mod,
 
 llvm::StructType *CGModule::getOrCreateAggregateType(TypePtr aggTy) {
     if (!aggTy || !aggTy->isAggregate()) return nullptr;
-    std::string key = aggTy->mangledName.empty() ? aggTy->nominalName : aggTy->mangledName;
-    if (auto it = aggTypes_.find(key); it != aggTypes_.end()) {
+    if (auto it = aggTypes_.find(aggTy); it != aggTypes_.end()) {
         return it->second;
     }
 
+    std::string key = aggTy->mangledName.empty() ? aggTy->nominalName : aggTy->mangledName;
     // Create opaque struct first to support self-referential pointer fields
     auto *st = llvm::StructType::create(ctx_, key);
-    aggTypes_[key] = st;
+    aggTypes_[aggTy] = st;
 
     auto layOpt = layout_.computeRecordLayout(aggTy);
     if (!layOpt) {
@@ -56,7 +58,7 @@ llvm::StructType *CGModule::getOrCreateAggregateType(TypePtr aggTy) {
         uint64_t count = (lay.size + unitSz - 1) / unitSz;
         st->setBody({llvm::ArrayType::get(unitTy, std::max<uint64_t>(1, count))}, /*isPacked=*/true);
         std::vector<uint32_t> fidxs(aggTy->unionDecl->fields.size(), 0);
-        aggFieldMap_[key] = std::move(fidxs);
+        aggFieldMap_[aggTy] = std::move(fidxs);
         return st;
     }
 
@@ -76,27 +78,7 @@ llvm::StructType *CGModule::getOrCreateAggregateType(TypePtr aggTy) {
         }
         TypePtr fty = fields[i].resolvedType;
         if (!gparams.empty() && !aggTy->genericArgs.empty()) {
-            if (fty->kind == TypeKind::GenericParam && fty->genericParamIndex < aggTy->genericArgs.size()) {
-                fty = aggTy->genericArgs[fty->genericParamIndex].typeArg;
-            } else if (fty->kind == TypeKind::Array && !fty->symbolicArrayLen.empty()) {
-                TypePtr elem = fty->elemType;
-                if (elem->kind == TypeKind::GenericParam && elem->genericParamIndex < aggTy->genericArgs.size()) {
-                    elem = aggTy->genericArgs[elem->genericParamIndex].typeArg;
-                }
-                llvm::Type *elemLL = toLLVMType(elem);
-                uint64_t len = 0;
-                for (size_t p = 0; p < gparams.size() && p < aggTy->genericArgs.size(); ++p) {
-                    if (gparams[p].isConst && gparams[p].name == fty->symbolicArrayLen &&
-                        !aggTy->genericArgs[p].isType) {
-                        len = static_cast<uint64_t>(aggTy->genericArgs[p].constArg.bits);
-                        break;
-                    }
-                }
-                fieldMap.push_back(static_cast<uint32_t>(body.size()));
-                body.push_back(llvm::ArrayType::get(elemLL, len));
-                curOffset += lay.fieldSizes[i];
-                continue;
-            }
+            fty = layout_.substituteFieldType(fty, gparams, aggTy->genericArgs);
         }
         fieldMap.push_back(static_cast<uint32_t>(body.size()));
         body.push_back(toLLVMType(fty));
@@ -106,7 +88,7 @@ llvm::StructType *CGModule::getOrCreateAggregateType(TypePtr aggTy) {
         body.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), lay.size - curOffset));
     }
     st->setBody(body, /*isPacked=*/true);
-    aggFieldMap_[key] = std::move(fieldMap);
+    aggFieldMap_[aggTy] = std::move(fieldMap);
     return st;
 }
 
@@ -241,7 +223,9 @@ llvm::Constant *CGModule::emitConstExpr(const Expr *e, TypePtr expectedTy) {
                     return llvm::ConstantInt::get(ci->getType(), -ci->getValue());
                 }
                 if (auto *cf = llvm::dyn_cast<llvm::ConstantFP>(sub)) {
-                    return llvm::ConstantFP::get(cf->getType(), -cf->getValueAPF().convertToDouble());
+                    llvm::APFloat apf = cf->getValueAPF();
+                    apf.changeSign();
+                    return llvm::ConstantFP::get(cf->getType(), apf);
                 }
             } else if (e->op == TokenKind::Bang) {
                 if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(sub)) {
@@ -312,9 +296,33 @@ void CGModule::emitStaticDef(const StaticDecl *sd) {
     if (sd->isExtern || sd->isImported) return;
     auto *gv = globals_[sd->symbolName];
     if (!gv) return;
-    llvm::Constant *init = emitConstExpr(sd->initExpr, sd->resolvedType);
+    llvm::Constant *init = nullptr;
+    llvm::Type *valTy = gv->getValueType();
+    if (sd->constInitKind == StaticDecl::StaticConstKind::Bool) {
+        init = llvm::ConstantInt::get(llvm::Type::getInt1Ty(ctx_), sd->constInitBoolVal ? 1 : 0);
+    } else if (sd->constInitKind == StaticDecl::StaticConstKind::Float && valTy->isFloatingPointTy()) {
+        init = llvm::ConstantFP::get(valTy, sd->constInitFloatVal);
+    } else if (sd->constInitKind == StaticDecl::StaticConstKind::Int) {
+        if (valTy->isIntegerTy()) {
+            llvm::APInt ap(valTy->getIntegerBitWidth(),
+                           llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(sd->constInitIntBits),
+                                                    static_cast<uint64_t>(sd->constInitIntBits >> 64)});
+            init = llvm::ConstantInt::get(valTy, ap);
+        } else if (valTy->isPointerTy()) {
+            if (sd->constInitIntBits == 0) {
+                init = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(valTy));
+            } else {
+                auto *ptrIntTy = llvm::Type::getIntNTy(ctx_, target_.pointerBits());
+                auto *ci = llvm::ConstantInt::get(ptrIntTy, static_cast<uint64_t>(sd->constInitIntBits));
+                init = llvm::ConstantExpr::getIntToPtr(ci, valTy);
+            }
+        }
+    }
     if (!init) {
-        init = llvm::Constant::getNullValue(gv->getValueType());
+        init = emitConstExpr(sd->initExpr, sd->resolvedType);
+    }
+    if (!init) {
+        init = llvm::Constant::getNullValue(valTy);
     }
     gv->setInitializer(init);
 }
@@ -427,11 +435,17 @@ void CGModule::emitMethodBody(const MethodDecl *m) {
 llvm::Value *CGModule::uncoerceAggregateFromCArg(llvm::Value *raw, TypePtr ty,
                                                  const ABIArgInfo &info) {
     llvm::Type *origTy = toLLVMType(ty);
-    uint64_t align = std::max<uint64_t>(layout_.alignOf(ty), 8);
-    auto *slot = createEntryAlloca(curFn_, origTy, align, "arg.uncoerce");
+    uint64_t origAlign = std::max<uint64_t>(1, layout_.alignOf(ty));
+    uint64_t coerceAlign = std::max<uint64_t>(origAlign, 8);
     if (info.kind == ABIArgInfo::Kind::Coerce) {
-        builder_.CreateAlignedStore(raw, slot, llvm::Align(align));
-        return builder_.CreateAlignedLoad(origTy, slot, llvm::Align(layout_.alignOf(ty)));
+        // Store into a coerceType-sized temp first so e.g. a 3-byte struct coerced to i32
+        // never overwrites past the end of its origType alloca.
+        auto *tmp = createEntryAlloca(curFn_, info.coerceType, coerceAlign, "arg.uncoerce.tmp");
+        builder_.CreateAlignedStore(raw, tmp, llvm::Align(coerceAlign));
+        auto *slot = createEntryAlloca(curFn_, origTy, origAlign, "arg.uncoerce");
+        uint64_t sz = layout_.sizeOf(ty);
+        builder_.CreateMemCpy(slot, llvm::Align(origAlign), tmp, llvm::Align(origAlign), sz);
+        return builder_.CreateAlignedLoad(origTy, slot, llvm::Align(origAlign));
     }
     return raw;
 }
@@ -439,13 +453,20 @@ llvm::Value *CGModule::uncoerceAggregateFromCArg(llvm::Value *raw, TypePtr ty,
 llvm::Value *CGModule::coerceAggregateForCArg(llvm::Value *val, TypePtr ty,
                                               const ABIArgInfo &info) {
     llvm::Type *origTy = toLLVMType(ty);
-    uint64_t align = std::max<uint64_t>(layout_.alignOf(ty), 8);
-    auto *slot = createEntryAlloca(curFn_, origTy, align, "arg.coerce");
-    builder_.CreateAlignedStore(val, slot, llvm::Align(layout_.alignOf(ty)));
+    uint64_t origAlign = std::max<uint64_t>(1, layout_.alignOf(ty));
+    uint64_t coerceAlign = std::max<uint64_t>(origAlign, 8);
+    auto *slot = createEntryAlloca(curFn_, origTy, origAlign, "arg.coerce");
+    builder_.CreateAlignedStore(val, slot, llvm::Align(origAlign));
     if (info.kind == ABIArgInfo::Kind::IndirectByVal) {
         return slot;
     }
-    return builder_.CreateAlignedLoad(info.coerceType, slot, llvm::Align(align));
+    // Zero-init a coerceType-sized temp and copy exact struct bytes so e.g. a 3-byte struct
+    // coerced to i32 never reads past the end of its origType alloca.
+    auto *tmp = createEntryAlloca(curFn_, info.coerceType, coerceAlign, "arg.coerce.tmp");
+    builder_.CreateAlignedStore(llvm::Constant::getNullValue(info.coerceType), tmp, llvm::Align(coerceAlign));
+    uint64_t sz = layout_.sizeOf(ty);
+    builder_.CreateMemCpy(tmp, llvm::Align(origAlign), slot, llvm::Align(origAlign), sz);
+    return builder_.CreateAlignedLoad(info.coerceType, tmp, llvm::Align(coerceAlign));
 }
 
 void CGModule::emitBodyCommon(llvm::Function *llvmFn, TypePtr retTy, bool isCAbi,
@@ -592,9 +613,8 @@ llvm::Value *CGModule::fieldGEP(llvm::Value *basePtr, TypePtr aggTy, uint32_t fi
         return basePtr;
     }
     auto *st = getOrCreateAggregateType(aggTy);
-    std::string key = aggTy->mangledName.empty() ? aggTy->nominalName : aggTy->mangledName;
     uint32_t llvmIdx = fieldIdx;
-    if (auto it = aggFieldMap_.find(key); it != aggFieldMap_.end() && fieldIdx < it->second.size()) {
+    if (auto it = aggFieldMap_.find(aggTy); it != aggFieldMap_.end() && fieldIdx < it->second.size()) {
         llvmIdx = it->second[fieldIdx];
     }
     return builder_.CreateStructGEP(st, basePtr, llvmIdx, "field_ptr");
@@ -741,6 +761,12 @@ llvm::Value *CGModule::emitLValue(const Expr *e) {
         }
         case ExprKind::Index: {
             llvm::Value *idx = emitExpr(e->rhs);
+            if (!idx) return nullptr;
+            llvm::Type *ptrIntTy = llvm::Type::getIntNTy(ctx_, target_.pointerBits());
+            if (idx->getType()->isIntegerTy() && idx->getType() != ptrIntTy) {
+                bool idxSigned = e->rhs->resolvedType && e->rhs->resolvedType->isSigned;
+                idx = builder_.CreateIntCast(idx, ptrIntTy, idxSigned, "idx.ext");
+            }
             llvm::Value *basePtr = nullptr;
             TypePtr elemTy = e->resolvedType;
             if (e->lhs->resolvedType->isPtr()) {
@@ -857,7 +883,10 @@ llvm::Value *CGModule::emitPath(const Expr *e) {
         }
         case BindingKind::ConstGeneric: {
             llvm::Type *ty = toLLVMType(e->resolvedType);
-            return llvm::ConstantInt::get(ty, static_cast<uint64_t>(e->resolvedConstGenericVal));
+            llvm::APInt ap(ty->getIntegerBitWidth(),
+                           llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(e->resolvedConstGenericVal),
+                                                    static_cast<uint64_t>(e->resolvedConstGenericVal >> 64)});
+            return llvm::ConstantInt::get(ty, ap);
         }
         case BindingKind::EnumVariant: {
             auto *ed = static_cast<const EnumDecl *>(e->resolvedDecl);
@@ -975,11 +1004,12 @@ llvm::Value *CGModule::emitBinary(const Expr *e) {
         builder_.SetInsertPoint(rhsBB);
         llvm::Value *rhs = emitExpr(e->rhs);
         auto *rhsEndBB = builder_.GetInsertBlock();
-        if (!blockTerminated()) builder_.CreateBr(endBB);
+        bool rhsTerminated = blockTerminated();
+        if (!rhsTerminated) builder_.CreateBr(endBB);
         builder_.SetInsertPoint(endBB);
-        auto *phi = builder_.CreatePHI(builder_.getInt1Ty(), 2, "logic.res");
+        auto *phi = builder_.CreatePHI(builder_.getInt1Ty(), rhsTerminated ? 1 : 2, "logic.res");
         phi->addIncoming(builder_.getInt1(e->op == TokenKind::PipePipe), lhsBB);
-        if (rhs) phi->addIncoming(rhs, rhsEndBB);
+        if (rhs && !rhsTerminated) phi->addIncoming(rhs, rhsEndBB);
         return phi;
     }
 
@@ -1244,9 +1274,29 @@ llvm::Value *CGModule::emitArrayRepeat(const Expr *e) {
     auto *slot = createEntryAlloca(curFn_, llvmArr, layout_.alignOf(arrTy), "arr.rep");
     llvm::Value *val = emitExpr(e->lhs);
     if (!val || blockTerminated()) return nullptr;
-    // Fast path for zero-initialization (e.g. [0; 128])
-    if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(val); ci && ci->isZero()) {
+    // Fast path for any zero-valued constant (ints, floats, null pointers, zero structs/arrays)
+    if (auto *c = llvm::dyn_cast<llvm::Constant>(val); c && c->isNullValue()) {
         storeTyped(llvm::Constant::getNullValue(llvmArr), slot, arrTy);
+        return loadTyped(slot, arrTy);
+    }
+    if (arrTy->arrayLen > 16) {
+        // Emit a compact IR loop instead of unrolling large array repeats
+        auto *idxSlot = createEntryAlloca(curFn_, builder_.getInt64Ty(), 8, "arr.rep.idx");
+        builder_.CreateStore(builder_.getInt64(0), idxSlot);
+        auto *condBB = llvm::BasicBlock::Create(ctx_, "arr.rep.cond", curFn_);
+        auto *bodyBB = llvm::BasicBlock::Create(ctx_, "arr.rep.body", curFn_);
+        auto *endBB = llvm::BasicBlock::Create(ctx_, "arr.rep.end", curFn_);
+        builder_.CreateBr(condBB);
+        builder_.SetInsertPoint(condBB);
+        llvm::Value *curIdx = builder_.CreateLoad(builder_.getInt64Ty(), idxSlot, "i");
+        llvm::Value *cond = builder_.CreateICmpULT(curIdx, builder_.getInt64(arrTy->arrayLen));
+        builder_.CreateCondBr(cond, bodyBB, endBB);
+        builder_.SetInsertPoint(bodyBB);
+        llvm::Value *eptr = builder_.CreateGEP(llvmArr, slot, {builder_.getInt64(0), curIdx}, "arr.el");
+        storeTyped(val, eptr, arrTy->elemType);
+        builder_.CreateStore(builder_.CreateAdd(curIdx, builder_.getInt64(1)), idxSlot);
+        builder_.CreateBr(condBB);
+        builder_.SetInsertPoint(endBB);
         return loadTyped(slot, arrTy);
     }
     for (uint64_t i = 0; i < arrTy->arrayLen; ++i) {
@@ -1394,7 +1444,109 @@ llvm::Value *CGModule::emitMatch(const Expr *e) {
     }
 
     auto *endBB = llvm::BasicBlock::Create(ctx_, "match.end", curFn_);
+
+    // Fast path: lower pure discrete integer/bool/enum literal matches to an LLVM switch instruction
+    auto isSwitchPat = [](const Pattern *p, auto &&self) -> bool {
+        if (!p) return false;
+        switch (p->kind) {
+            case PatternKind::Bool:
+            case PatternKind::Int:
+            case PatternKind::Byte:
+            case PatternKind::EnumPath:
+                return true;
+            case PatternKind::Or:
+                for (const Pattern *alt : p->alternatives) {
+                    if (!self(alt, self)) return false;
+                }
+                return !p->alternatives.empty();
+            default:
+                return false;
+        }
+    };
+
+    bool canUseSwitch = scrut->getType()->isIntegerTy() && !e->arms.empty();
+    size_t wildcardIdx = e->arms.size();
+    for (size_t i = 0; i < e->arms.size() && canUseSwitch; ++i) {
+        if (e->arms[i].pattern && e->arms[i].pattern->kind == PatternKind::Wildcard) {
+            wildcardIdx = i;
+            break;
+        }
+        if (!isSwitchPat(e->arms[i].pattern, isSwitchPat)) {
+            canUseSwitch = false;
+        }
+    }
+
+    if (canUseSwitch) {
+        auto *intTy = llvm::cast<llvm::IntegerType>(scrut->getType());
+        bool isSigned = scrutTy->isSigned ||
+                        (scrutTy->isEnum() && scrutTy->enumDecl->resolvedUnderlyingType->isSigned);
+        llvm::BasicBlock *defaultBB = (wildcardIdx < e->arms.size())
+                                          ? llvm::BasicBlock::Create(ctx_, "match.default", curFn_)
+                                          : endBB;
+        auto *sw = builder_.CreateSwitch(scrut, defaultBB, static_cast<unsigned>(e->arms.size()));
+
+        std::unordered_set<std::string> seenCases;
+        auto addCases = [&](const Pattern *p, llvm::BasicBlock *targetBB, auto &&self) -> void {
+            if (!p) return;
+            if (p->kind == PatternKind::Or) {
+                for (const Pattern *alt : p->alternatives) self(alt, targetBB, self);
+                return;
+            }
+            llvm::ConstantInt *ci = nullptr;
+            if (p->kind == PatternKind::Bool) {
+                ci = llvm::ConstantInt::get(intTy, p->boolVal ? 1 : 0, false);
+            } else if (p->kind == PatternKind::Int || p->kind == PatternKind::Byte) {
+                KrustU128 bits = static_cast<KrustU128>(p->intStart);
+                llvm::APInt ap(intTy->getBitWidth(),
+                               llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(bits),
+                                                        static_cast<uint64_t>(bits >> 64)});
+                ci = llvm::ConstantInt::get(ctx_, ap);
+            } else if (p->kind == PatternKind::EnumPath) {
+                ci = llvm::ConstantInt::get(intTy, static_cast<uint64_t>(p->resolvedDiscriminant), isSigned);
+            }
+            if (!ci) return;
+            llvm::SmallString<40> key;
+            ci->getValue().toStringUnsigned(key, 16);
+            if (seenCases.insert(std::string(key.str())).second) {
+                sw->addCase(ci, targetBB);
+            }
+        };
+
+        for (size_t i = 0; i < wildcardIdx; ++i) {
+            auto *armBB = llvm::BasicBlock::Create(ctx_, "match.arm", curFn_);
+            addCases(e->arms[i].pattern, armBB, addCases);
+            builder_.SetInsertPoint(armBB);
+            llvm::Value *val = emitExpr(e->arms[i].body);
+            if (!blockTerminated()) {
+                if (resSlot && val) storeTyped(val, resSlot, e->resolvedType);
+                builder_.CreateBr(endBB);
+            }
+        }
+        if (wildcardIdx < e->arms.size()) {
+            builder_.SetInsertPoint(defaultBB);
+            llvm::Value *val = emitExpr(e->arms[wildcardIdx].body);
+            if (!blockTerminated()) {
+                if (resSlot && val) storeTyped(val, resSlot, e->resolvedType);
+                builder_.CreateBr(endBB);
+            }
+        }
+        builder_.SetInsertPoint(endBB);
+        return resSlot ? loadTyped(resSlot, e->resolvedType, "match.val") : nullptr;
+    }
+
     for (size_t i = 0; i < e->arms.size(); ++i) {
+        if (e->arms[i].pattern && e->arms[i].pattern->kind == PatternKind::Wildcard) {
+            auto *armBB = llvm::BasicBlock::Create(ctx_, "match.arm", curFn_);
+            builder_.CreateBr(armBB);
+            builder_.SetInsertPoint(armBB);
+            llvm::Value *val = emitExpr(e->arms[i].body);
+            if (!blockTerminated()) {
+                if (resSlot && val) storeTyped(val, resSlot, e->resolvedType);
+                builder_.CreateBr(endBB);
+            }
+            builder_.SetInsertPoint(endBB);
+            return resSlot ? loadTyped(resSlot, e->resolvedType, "match.val") : nullptr;
+        }
         auto *armBB = llvm::BasicBlock::Create(ctx_, "match.arm", curFn_);
         auto *nextBB = llvm::BasicBlock::Create(ctx_, "match.next", curFn_);
         llvm::Value *cond = emitPatternCond(scrut, scrutTy, e->arms[i].pattern);

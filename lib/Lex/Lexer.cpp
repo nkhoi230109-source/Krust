@@ -2,7 +2,6 @@
 
 #include <cctype>
 #include <cstdlib>
-#include <unordered_map>
 
 namespace krust {
 
@@ -102,44 +101,57 @@ std::string_view tokenKindName(TokenKind kind) {
 }
 
 TokenKind lookupKeyword(std::string_view text) {
-    static const std::unordered_map<std::string_view, TokenKind> kKeywords = {
-        {"as", TokenKind::KwAs},
-        {"break", TokenKind::KwBreak},
-        {"const", TokenKind::KwConst},
-        {"continue", TokenKind::KwContinue},
-        {"else", TokenKind::KwElse},
-        {"enum", TokenKind::KwEnum},
-        {"extern", TokenKind::KwExtern},
-        {"false", TokenKind::KwFalse},
-        {"fn", TokenKind::KwFn},
-        {"if", TokenKind::KwIf},
-        {"impl", TokenKind::KwImpl},
-        {"import", TokenKind::KwImport},
-        {"let", TokenKind::KwLet},
-        {"loop", TokenKind::KwLoop},
-        {"match", TokenKind::KwMatch},
-        {"null", TokenKind::KwNull},
-        {"offsetof", TokenKind::KwOffsetof},
-        {"return", TokenKind::KwReturn},
-        {"self", TokenKind::KwSelf},
-        {"Self", TokenKind::KwSelfType},
-        {"sizeof", TokenKind::KwSizeof},
-        {"alignof", TokenKind::KwAlignof},
-        {"static", TokenKind::KwStatic},
-        {"struct", TokenKind::KwStruct},
-        {"true", TokenKind::KwTrue},
-        {"type", TokenKind::KwType},
-        {"union", TokenKind::KwUnion},
-        {"va_arg", TokenKind::KwVaArg},
-        {"va_copy", TokenKind::KwVaCopy},
-        {"va_end", TokenKind::KwVaEnd},
-        {"va_list", TokenKind::KwVaList},
-        {"va_start", TokenKind::KwVaStart},
-        {"while", TokenKind::KwWhile},
-        {"void", TokenKind::KwVoid},
-    };
-    if (auto it = kKeywords.find(text); it != kKeywords.end()) {
-        return it->second;
+    switch (text.size()) {
+        case 2:
+            if (text == "as") return TokenKind::KwAs;
+            if (text == "fn") return TokenKind::KwFn;
+            if (text == "if") return TokenKind::KwIf;
+            break;
+        case 3:
+            if (text == "let") return TokenKind::KwLet;
+            break;
+        case 4:
+            if (text == "else") return TokenKind::KwElse;
+            if (text == "enum") return TokenKind::KwEnum;
+            if (text == "impl") return TokenKind::KwImpl;
+            if (text == "loop") return TokenKind::KwLoop;
+            if (text == "null") return TokenKind::KwNull;
+            if (text == "self") return TokenKind::KwSelf;
+            if (text == "Self") return TokenKind::KwSelfType;
+            if (text == "true") return TokenKind::KwTrue;
+            if (text == "type") return TokenKind::KwType;
+            if (text == "void") return TokenKind::KwVoid;
+            break;
+        case 5:
+            if (text == "break") return TokenKind::KwBreak;
+            if (text == "const") return TokenKind::KwConst;
+            if (text == "false") return TokenKind::KwFalse;
+            if (text == "match") return TokenKind::KwMatch;
+            if (text == "union") return TokenKind::KwUnion;
+            if (text == "while") return TokenKind::KwWhile;
+            break;
+        case 6:
+            if (text == "extern") return TokenKind::KwExtern;
+            if (text == "import") return TokenKind::KwImport;
+            if (text == "return") return TokenKind::KwReturn;
+            if (text == "sizeof") return TokenKind::KwSizeof;
+            if (text == "static") return TokenKind::KwStatic;
+            if (text == "struct") return TokenKind::KwStruct;
+            if (text == "va_arg") return TokenKind::KwVaArg;
+            if (text == "va_end") return TokenKind::KwVaEnd;
+            break;
+        case 7:
+            if (text == "alignof") return TokenKind::KwAlignof;
+            if (text == "va_copy") return TokenKind::KwVaCopy;
+            if (text == "va_list") return TokenKind::KwVaList;
+            break;
+        case 8:
+            if (text == "continue") return TokenKind::KwContinue;
+            if (text == "offsetof") return TokenKind::KwOffsetof;
+            if (text == "va_start") return TokenKind::KwVaStart;
+            break;
+        default:
+            break;
     }
     return TokenKind::Ident;
 }

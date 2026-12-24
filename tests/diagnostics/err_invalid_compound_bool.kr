@@ -1,0 +1,7 @@
+// EXPECT_ERR: E0319
+
+fn main() -> i32 {
+    let b = true;
+    b += false;
+    0
+}

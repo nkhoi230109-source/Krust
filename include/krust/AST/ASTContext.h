@@ -16,19 +16,16 @@ public:
     const TypeContext &types() const { return types_; }
     const TargetInfo &target() const { return types_.target(); }
 
-    template <typename T, typename... Args>
-    T *make(Args &&...args) {
-        auto ptr = std::make_unique<T>(std::forward<Args>(args)...);
-        T *raw = ptr.get();
-        owned_.push_back(std::move(ptr));
-        return raw;
-    }
-
     // Deep-clone helpers used cleanly by Monomorphizer
     Expr *cloneExpr(const Expr *e);
     Stmt *cloneStmt(const Stmt *s);
     TypeExpr *cloneTypeExpr(const TypeExpr *t);
     Pattern *clonePattern(const Pattern *p);
+
+    template <typename T, typename... Args>
+    T *create(Args &&...args) {
+        return arena_.create<T>(std::forward<Args>(args)...);
+    }
 
 private:
     struct NodeHolderBase {
@@ -53,29 +50,8 @@ private:
         std::vector<std::unique_ptr<NodeHolderBase>> items_;
     };
 
-    template <typename T>
-    T *allocNode() { return arena_.create<T>(); }
-
-    // Provide typed push_back wrapper
-    struct WrapperBase { virtual ~WrapperBase() = default; };
-    template <typename T>
-    struct Wrapper final : WrapperBase {
-        T value;
-        template <typename... Args>
-        explicit Wrapper(Args &&...args) : value(std::forward<Args>(args)...) {}
-    };
-
     TypeContext types_;
-    std::vector<std::unique_ptr<void, void (*)(void *)>> owned_;
     Arena arena_;
-
-public:
-    template <typename T, typename... Args>
-    T *create(Args &&...args) {
-        return arena_.create<T>(std::forward<Args>(args)...);
-    }
 };
-
-// Note: use ASTContext::create<T>(...) everywhere for clean lifetime management.
 
 } // namespace krust

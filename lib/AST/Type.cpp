@@ -4,11 +4,40 @@
 #include "krust/Basic/TargetInfo.h"
 
 #include <algorithm>
-#include <sstream>
+#include <cstdint>
 
 namespace krust {
 
 namespace {
+
+void appendHexU64(std::string &out, uint64_t v) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    char buf[16];
+    int len = 0;
+    if (v == 0) {
+        out.push_back('0');
+        return;
+    }
+    while (v > 0) {
+        buf[len++] = kHex[v & 0xf];
+        v >>= 4;
+    }
+    while (len > 0) out.push_back(buf[--len]);
+}
+
+void appendPtrKey(std::string &out, const void *ptr) {
+    appendHexU64(out, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ptr)));
+}
+
+void appendU128Hex(std::string &out, KrustU128 v) {
+    uint64_t hi = static_cast<uint64_t>(v >> 64);
+    uint64_t lo = static_cast<uint64_t>(v);
+    if (hi != 0) {
+        appendHexU64(out, hi);
+        out.push_back('_');
+    }
+    appendHexU64(out, lo);
+}
 
 std::string u128ToString(KrustU128 v) {
     if (v == 0) return "0";
@@ -241,49 +270,65 @@ TypePtr TypeContext::lookupPrimitive(const std::string &name) const {
 
 TypePtr TypeContext::getPtrType(TypePtr pointee, bool isConst) {
     if (!pointee) return errorTy_;
-    std::string key = std::string(isConst ? "CP:" : "P:") + std::to_string(reinterpret_cast<uintptr_t>(pointee));
+    std::string key;
+    key.reserve(20);
+    key.append(isConst ? "CP:" : "P:");
+    appendPtrKey(key, pointee);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Ptr;
     t->pointee = pointee;
     t->isConstPtr = isConst;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getArrayType(TypePtr elem, uint64_t len) {
     if (!elem) return errorTy_;
-    std::string key = "A:" + std::to_string(len) + ":" + std::to_string(reinterpret_cast<uintptr_t>(elem));
+    std::string key;
+    key.reserve(36);
+    key.append("A:");
+    appendHexU64(key, len);
+    key.push_back(':');
+    appendPtrKey(key, elem);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Array;
     t->elemType = elem;
     t->arrayLen = len;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getSymbolicArrayType(TypePtr elem, const std::string &symLen) {
     if (!elem) return errorTy_;
-    std::string key = "SA:" + symLen + ":" + std::to_string(reinterpret_cast<uintptr_t>(elem));
+    std::string key;
+    key.reserve(symLen.size() + 24);
+    key.append("SA:");
+    key.append(symLen);
+    key.push_back(':');
+    appendPtrKey(key, elem);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Array;
     t->elemType = elem;
     t->symbolicArrayLen = symLen;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getFnPtrType(std::vector<TypePtr> params, TypePtr ret, bool isVariadic, AbiKind abi) {
     if (!ret) ret = unitTy_;
-    std::ostringstream oss;
-    oss << "F:" << (abi == AbiKind::C ? "C" : "K") << ":" << (isVariadic ? "V" : "N") << ":"
-        << reinterpret_cast<uintptr_t>(ret);
+    std::string key;
+    key.reserve(24 + params.size() * 17);
+    key.append(abi == AbiKind::C ? "F:C:" : "F:K:");
+    key.push_back(isVariadic ? 'V' : 'N');
+    key.push_back(':');
+    appendPtrKey(key, ret);
     for (TypePtr p : params) {
-        oss << ":" << reinterpret_cast<uintptr_t>(p);
+        key.push_back(':');
+        appendPtrKey(key, p);
     }
-    std::string key = oss.str();
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::FnPtr;
@@ -291,7 +336,7 @@ TypePtr TypeContext::getFnPtrType(std::vector<TypePtr> params, TypePtr ret, bool
     t->returnType = ret;
     t->isVariadic = isVariadic;
     t->abi = abi;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
@@ -314,66 +359,90 @@ std::string TypeContext::mangleGenericInstance(const std::string &baseName,
 
 TypePtr TypeContext::getStructType(const StructDecl *decl, std::vector<GenericArgVal> args) {
     if (!decl) return errorTy_;
-    std::ostringstream oss;
-    oss << "S:" << reinterpret_cast<uintptr_t>(decl);
+    std::string key;
+    key.reserve(20 + args.size() * 20);
+    key.append("S:");
+    appendPtrKey(key, decl);
     for (const auto &a : args) {
-        if (a.isType) oss << ":T" << reinterpret_cast<uintptr_t>(a.typeArg);
-        else oss << ":C" << u128ToString(a.constArg.bits) << ":" << reinterpret_cast<uintptr_t>(a.constArg.type);
+        if (a.isType) {
+            key.append(":T");
+            appendPtrKey(key, a.typeArg);
+        } else {
+            key.append(":C");
+            appendU128Hex(key, a.constArg.bits);
+            key.push_back(':');
+            appendPtrKey(key, a.constArg.type);
+        }
     }
-    std::string key = oss.str();
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Struct;
     t->nominalName = decl->name;
     t->structDecl = decl;
-    t->genericArgs = args;
-    t->mangledName = args.empty() ? ("S" + std::to_string(decl->name.size()) + decl->name)
-                                  : mangleGenericInstance(decl->name, args);
-    cache_[key] = t;
+    t->genericArgs = std::move(args);
+    t->mangledName = t->genericArgs.empty() ? ("S" + std::to_string(decl->name.size()) + decl->name)
+                                            : mangleGenericInstance(decl->name, t->genericArgs);
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getUnionType(const UnionDecl *decl, std::vector<GenericArgVal> args) {
     if (!decl) return errorTy_;
-    std::ostringstream oss;
-    oss << "U:" << reinterpret_cast<uintptr_t>(decl);
+    std::string key;
+    key.reserve(20 + args.size() * 20);
+    key.append("U:");
+    appendPtrKey(key, decl);
     for (const auto &a : args) {
-        if (a.isType) oss << ":T" << reinterpret_cast<uintptr_t>(a.typeArg);
-        else oss << ":C" << u128ToString(a.constArg.bits) << ":" << reinterpret_cast<uintptr_t>(a.constArg.type);
+        if (a.isType) {
+            key.append(":T");
+            appendPtrKey(key, a.typeArg);
+        } else {
+            key.append(":C");
+            appendU128Hex(key, a.constArg.bits);
+            key.push_back(':');
+            appendPtrKey(key, a.constArg.type);
+        }
     }
-    std::string key = oss.str();
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Union;
     t->nominalName = decl->name;
     t->unionDecl = decl;
-    t->genericArgs = args;
-    t->mangledName = args.empty() ? ("U" + std::to_string(decl->name.size()) + decl->name)
-                                  : mangleGenericInstance(decl->name, args);
-    cache_[key] = t;
+    t->genericArgs = std::move(args);
+    t->mangledName = t->genericArgs.empty() ? ("U" + std::to_string(decl->name.size()) + decl->name)
+                                            : mangleGenericInstance(decl->name, t->genericArgs);
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getEnumType(const EnumDecl *decl) {
     if (!decl) return errorTy_;
-    std::string key = "E:" + std::to_string(reinterpret_cast<uintptr_t>(decl));
+    std::string key;
+    key.reserve(20);
+    key.append("E:");
+    appendPtrKey(key, decl);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::Enum;
     t->nominalName = decl->name;
     t->enumDecl = decl;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 
 TypePtr TypeContext::getGenericParamType(std::string name, uint32_t index) {
-    std::string key = "GP:" + name + ":" + std::to_string(index);
+    std::string key;
+    key.reserve(name.size() + 16);
+    key.append("GP:");
+    key.append(name);
+    key.push_back(':');
+    appendHexU64(key, index);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     Type *t = allocType();
     t->kind = TypeKind::GenericParam;
     t->nominalName = std::move(name);
     t->genericParamIndex = index;
-    cache_[key] = t;
+    cache_.emplace(std::move(key), t);
     return t;
 }
 

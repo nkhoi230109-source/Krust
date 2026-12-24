@@ -17,6 +17,8 @@ public:
     uint64_t sizeOf(TypePtr ty, SourceRange useRange = {});
     uint64_t alignOf(TypePtr ty, SourceRange useRange = {});
     std::optional<RecordLayout> computeRecordLayout(TypePtr aggTy, SourceRange useRange = {});
+    TypePtr substituteFieldType(TypePtr ty, const std::vector<GenericParam> &params,
+                                const std::vector<GenericArgVal> &args);
 
     static uint64_t alignUp(uint64_t value, uint64_t align);
     static bool isPowerOfTwo(uint64_t v);
@@ -28,8 +30,6 @@ private:
     std::optional<RecordLayout> computeUnionLayout(const UnionDecl *ud,
                                                    const std::vector<GenericArgVal> &args,
                                                    SourceRange useRange);
-    TypePtr substituteFieldType(TypePtr ty, const std::vector<GenericParam> &params,
-                                const std::vector<GenericArgVal> &args);
 
     TypeContext &types_;
     DiagnosticsEngine &diags_;

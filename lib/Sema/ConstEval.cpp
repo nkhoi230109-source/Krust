@@ -1,12 +1,16 @@
 #include "krust/Sema/ConstEval.h"
 
+#include <cmath>
 #include <limits>
 
 namespace krust {
 
 ConstEvaluator::ConstEvaluator(TypeContext &types, LayoutCalculator &layout, DiagnosticsEngine &diags,
-                               ScopeStack &scopes, TypeResolverFn resolveType)
-    : types_(types), layout_(layout), diags_(diags), scopes_(scopes), resolveType_(std::move(resolveType)) {}
+                               ScopeStack &scopes, TypeResolverFn resolveType,
+                               ConstEnsureFn ensureConst, EnumEnsureFn ensureEnum)
+    : types_(types), layout_(layout), diags_(diags), scopes_(scopes),
+      resolveType_(std::move(resolveType)), ensureConst_(std::move(ensureConst)),
+      ensureEnum_(std::move(ensureEnum)) {}
 
 bool ConstEvaluator::fitsInIntType(KrustI128 val, TypePtr intTy, bool wasNegated, KrustU128 rawUnsigned) const {
     if (!intTy || !intTy->isInt()) return true;
@@ -30,6 +34,14 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
     switch (e->kind) {
         case ExprKind::Paren:
             return eval(e->lhs, expectedType);
+
+        case ExprKind::Block:
+            if (e->stmts.empty() && e->tailExpr) {
+                return eval(e->tailExpr, expectedType);
+            }
+            diags_.error(DiagID::InvalidConstExpr, e->range,
+                         "constant block expression must contain only a single tail expression");
+            return std::nullopt;
 
         case ExprKind::IntLit: {
             ConstValue v;
@@ -136,6 +148,7 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                 }
                 if (sym->kind == BindingKind::Const) {
                     auto *cd = static_cast<const ConstDecl *>(sym->decl);
+                    if (!cd->evaluated && (!ensureConst_ || !ensureConst_(cd))) return std::nullopt;
                     if (!cd->evaluated) return std::nullopt;
                     ConstValue v;
                     v.type = cd->resolvedType;
@@ -167,6 +180,7 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                 auto *tsym = scopes_.lookupType(e->path[0].name);
                 if (tsym && tsym->kind == TypeSymbolKind::Enum) {
                     auto *ed = static_cast<const EnumDecl *>(tsym->decl);
+                    if (!ed->evaluated && ensureEnum_ && !ensureEnum_(ed)) return std::nullopt;
                     for (const auto &var : ed->variants) {
                         if (var.name == e->path[1].name) {
                             ConstValue v;
@@ -222,9 +236,18 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
             out.type = target;
             if (target->isInt()) {
                 if (sub->kind == ConstValue::Kind::Float) {
-                    out.intBits = target->isSigned
-                                      ? static_cast<KrustU128>(static_cast<int64_t>(sub->floatVal))
-                                      : static_cast<KrustU128>(static_cast<uint64_t>(sub->floatVal));
+                    if (!std::isfinite(sub->floatVal)) {
+                        diags_.error(DiagID::InvalidConstExpr, e->range,
+                                     "cannot cast non-finite float to integer in constant expression");
+                        return std::nullopt;
+                    }
+                    if (target->isSigned) {
+                        out.intBits = static_cast<KrustU128>(static_cast<KrustI128>(sub->floatVal));
+                    } else if (sub->floatVal < 0.0) {
+                        out.intBits = 0;
+                    } else {
+                        out.intBits = static_cast<KrustU128>(sub->floatVal);
+                    }
                 } else if (sub->kind == ConstValue::Kind::Bool) {
                     out.intBits = sub->boolVal ? 1 : 0;
                 }
@@ -305,11 +328,21 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                             diags_.error(DiagID::ConstDivisionByZero, e->range, "division by zero in constant expression");
                             return std::nullopt;
                         }
+                        if (isSigned && ls == static_cast<KrustI128>(static_cast<KrustU128>(1) << 127) && rs == -1) {
+                            diags_.error(DiagID::InvalidConstExpr, e->range,
+                                         "signed integer overflow in constant expression");
+                            return std::nullopt;
+                        }
                         out.intBits = isSigned ? static_cast<KrustU128>(ls / rs) : (lu / ru);
                         return out;
                     case TokenKind::Percent:
                         if (ru == 0) {
                             diags_.error(DiagID::ConstDivisionByZero, e->range, "modulo by zero in constant expression");
+                            return std::nullopt;
+                        }
+                        if (isSigned && ls == static_cast<KrustI128>(static_cast<KrustU128>(1) << 127) && rs == -1) {
+                            diags_.error(DiagID::InvalidConstExpr, e->range,
+                                         "signed integer overflow in constant expression");
                             return std::nullopt;
                         }
                         out.intBits = isSigned ? static_cast<KrustU128>(ls % rs) : (lu % ru);
@@ -331,6 +364,14 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                 }
             }
             if (lhs->kind == ConstValue::Kind::Float && rhs->kind == ConstValue::Kind::Float) {
+                auto boolRes = [&](bool b) {
+                    ConstValue r;
+                    r.kind = ConstValue::Kind::Bool;
+                    r.boolVal = b;
+                    r.intBits = b ? 1 : 0;
+                    r.type = types_.boolTy();
+                    return r;
+                };
                 ConstValue out;
                 out.kind = ConstValue::Kind::Float;
                 out.type = lhs->type;
@@ -339,6 +380,12 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                     case TokenKind::Minus: out.floatVal = lhs->floatVal - rhs->floatVal; return out;
                     case TokenKind::Star: out.floatVal = lhs->floatVal * rhs->floatVal; return out;
                     case TokenKind::Slash: out.floatVal = lhs->floatVal / rhs->floatVal; return out;
+                    case TokenKind::EqEq: return boolRes(lhs->floatVal == rhs->floatVal);
+                    case TokenKind::BangEq: return boolRes(lhs->floatVal != rhs->floatVal);
+                    case TokenKind::Lt: return boolRes(lhs->floatVal < rhs->floatVal);
+                    case TokenKind::LtEq: return boolRes(lhs->floatVal <= rhs->floatVal);
+                    case TokenKind::Gt: return boolRes(lhs->floatVal > rhs->floatVal);
+                    case TokenKind::GtEq: return boolRes(lhs->floatVal >= rhs->floatVal);
                     default: break;
                 }
             }

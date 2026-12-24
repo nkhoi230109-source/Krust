@@ -1,0 +1,20 @@
+// KRUST_FLAGS: -O0
+// CHECK: switch i32
+// CHECK: arr.rep.cond:
+// CHECK: zeroinitializer
+
+struct ZeroS { x: i32, y: i32 }
+
+fn classify(x: i32) -> i32 {
+    match x {
+        1 => 10,
+        2 | 3 => 20,
+        _ => 30,
+    }
+}
+
+fn main() -> i32 {
+    let a = [7; 32];
+    let b = [ZeroS { x: 0, y: 0 }; 32];
+    classify(a[0] + b[0].x)
+}

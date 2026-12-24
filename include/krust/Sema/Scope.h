@@ -44,6 +44,7 @@ public:
     Scope *parent() const { return parent_; }
 
     bool insertValue(const ValueSymbol &sym);
+    void setValue(const ValueSymbol &sym);
     ValueSymbol *lookupValue(const std::string &name);
     ValueSymbol *lookupValueLocal(const std::string &name);
 
@@ -66,6 +67,7 @@ public:
     Scope *current() { return scopes_.back().get(); }
 
     bool insertValue(const ValueSymbol &sym) { return scopes_.back()->insertValue(sym); }
+    void setValue(const ValueSymbol &sym) { scopes_.back()->setValue(sym); }
     ValueSymbol *lookupValue(const std::string &name) { return scopes_.back()->lookupValue(name); }
     ValueSymbol *lookupValueLocal(const std::string &name) { return scopes_.back()->lookupValueLocal(name); }
 

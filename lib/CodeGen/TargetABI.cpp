@@ -78,16 +78,13 @@ void TargetABI::classifySysVRecursive(TypePtr ty, uint64_t baseOffset,
                 return;
             }
             const auto &fields = ty->isStruct() ? ty->structDecl->fields : ty->unionDecl->fields;
+            const auto &gparams =
+                ty->isStruct() ? ty->structDecl->genericParams : ty->unionDecl->genericParams;
             for (size_t i = 0; i < fields.size(); ++i) {
                 if (i >= lay->fieldOffsets.size()) break;
                 TypePtr fty = fields[i].resolvedType;
-                if (ty->isStruct() && ty->structDecl->isGeneric()) {
-                    // Already substituted for concrete structs in concrete layout
-                    for (size_t p = 0; p < ty->structDecl->genericParams.size() && p < ty->genericArgs.size(); ++p) {
-                        if (fty->isGenericParam() && fty->genericParamIndex == p && ty->genericArgs[p].isType) {
-                            fty = ty->genericArgs[p].typeArg;
-                        }
-                    }
+                if (!gparams.empty() && !ty->genericArgs.empty()) {
+                    fty = layout_.substituteFieldType(fty, gparams, ty->genericArgs);
                 }
                 classifySysVRecursive(fty, baseOffset + lay->fieldOffsets[i], lo, hi);
             }
@@ -260,6 +257,9 @@ llvm::Value *TargetABI::emitVaArg(llvm::IRBuilder<> &builder, llvm::Module &mod,
     bool isSSE = (size <= 8 && lo == SysVClass::SSE);
     bool isSingleGP = (size <= 8 && !isSSE && lo != SysVClass::Memory);
     bool isTwoGP = (size > 8 && size <= 16 && lo == SysVClass::Integer && hi == SysVClass::Integer);
+    bool isMixedTwoReg = (size > 8 && size <= 16 &&
+                          ((lo == SysVClass::Integer && hi == SysVClass::SSE) ||
+                           (lo == SysVClass::SSE && hi == SysVClass::Integer)));
 
     auto *inRegBB = llvm::BasicBlock::Create(ctx, "vaarg.in_reg", fn);
     auto *inMemBB = llvm::BasicBlock::Create(ctx, "vaarg.in_mem", fn);
@@ -284,8 +284,36 @@ llvm::Value *TargetABI::emitVaArg(llvm::IRBuilder<> &builder, llvm::Module &mod,
         auto *nextOff = builder.CreateAdd(curOff, llvm::ConstantInt::get(i32Ty, step), "next_off");
         builder.CreateStore(nextOff, offPtr);
         builder.CreateBr(endBB);
+    } else if (isMixedTwoReg) {
+        auto *gpOffPtr = builder.CreateStructGEP(vaTagTy, apPtr, 0, "gp_offset_p");
+        auto *fpOffPtr = builder.CreateStructGEP(vaTagTy, apPtr, 1, "fp_offset_p");
+        auto *gpOff = builder.CreateLoad(i32Ty, gpOffPtr, "gp_offset");
+        auto *fpOff = builder.CreateLoad(i32Ty, fpOffPtr, "fp_offset");
+        auto *gpFits = builder.CreateICmpULE(gpOff, llvm::ConstantInt::get(i32Ty, 40u), "gp_fits");
+        auto *fpFits = builder.CreateICmpULE(fpOff, llvm::ConstantInt::get(i32Ty, 160u), "fp_fits");
+        auto *bothFit = builder.CreateAnd(gpFits, fpFits, "both_fit");
+        builder.CreateCondBr(bothFit, inRegBB, inMemBB);
+
+        builder.SetInsertPoint(inRegBB);
+        auto *regSaveAreaPtr = builder.CreateStructGEP(vaTagTy, apPtr, 3, "reg_save_area_p");
+        auto *regSaveArea = builder.CreateLoad(ptrTy, regSaveAreaPtr, "reg_save_area");
+        llvm::Value *gpAddr = builder.CreateGEP(i8Ty, regSaveArea, gpOff, "gp_reg_addr");
+        llvm::Value *fpAddr = builder.CreateGEP(i8Ty, regSaveArea, fpOff, "fp_reg_addr");
+        llvm::Value *gpVal = builder.CreateAlignedLoad(i64Ty, gpAddr, llvm::Align(8), "gp_part");
+        llvm::Value *fpVal = builder.CreateAlignedLoad(i64Ty, fpAddr, llvm::Align(8), "fp_part");
+        llvm::IRBuilder<> entryTmp(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+        auto *tmpSlot = entryTmp.CreateAlloca(llvm::ArrayType::get(i64Ty, 2), nullptr, "vaarg.mixed");
+        tmpSlot->setAlignment(llvm::Align(8));
+        auto *slotLo = builder.CreateGEP(i64Ty, tmpSlot, builder.getInt64(0), "mixed.lo");
+        auto *slotHi = builder.CreateGEP(i64Ty, tmpSlot, builder.getInt64(1), "mixed.hi");
+        builder.CreateAlignedStore(lo == SysVClass::Integer ? gpVal : fpVal, slotLo, llvm::Align(8));
+        builder.CreateAlignedStore(hi == SysVClass::Integer ? gpVal : fpVal, slotHi, llvm::Align(8));
+        builder.CreateStore(builder.CreateAdd(gpOff, llvm::ConstantInt::get(i32Ty, 8u)), gpOffPtr);
+        builder.CreateStore(builder.CreateAdd(fpOff, llvm::ConstantInt::get(i32Ty, 16u)), fpOffPtr);
+        regAddrVal = tmpSlot;
+        builder.CreateBr(endBB);
     } else {
-        // Memory class (> 16B or mixed) — jump straight to overflow_arg_area
+        // Memory class (> 16B or SSE+SSE) — jump straight to overflow_arg_area
         builder.CreateBr(inMemBB);
         inRegBB->eraseFromParent();
     }
@@ -315,7 +343,8 @@ llvm::Value *TargetABI::emitVaArg(llvm::IRBuilder<> &builder, llvm::Module &mod,
         addr = phi;
     }
 
-    return builder.CreateAlignedLoad(llvmTargetTy, addr, llvm::Align(1), "vaarg.val");
+    uint64_t loadAlign = std::min<uint64_t>(8, std::max<uint64_t>(1, layout_.alignOf(targetTy)));
+    return builder.CreateAlignedLoad(llvmTargetTy, addr, llvm::Align(loadAlign), "vaarg.val");
 }
 
 } // namespace krust

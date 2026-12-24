@@ -1,0 +1,7 @@
+// EXPECT_ERR: E0335
+
+fn main() -> i32 {
+    match 5 {
+        1 => 10,
+    }
+}

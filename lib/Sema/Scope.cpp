@@ -7,6 +7,10 @@ bool Scope::insertValue(const ValueSymbol &sym) {
     return inserted;
 }
 
+void Scope::setValue(const ValueSymbol &sym) {
+    values_.insert_or_assign(sym.name, sym);
+}
+
 ValueSymbol *Scope::lookupValue(const std::string &name) {
     if (auto it = values_.find(name); it != values_.end()) return &it->second;
     return parent_ ? parent_->lookupValue(name) : nullptr;

@@ -921,7 +921,15 @@ Expr *Parser::parseBlockExpr() {
             continue;
         }
 
-        Expr *e = parseExpr(true);
+        Expr *e = nullptr;
+        if (cur().isAny(TokenKind::KwIf, TokenKind::KwWhile, TokenKind::KwLoop,
+                        TokenKind::KwMatch, TokenKind::LBrace)) {
+            // Stop unparenthesized block-like statements at '}' so leading '*', '-', '&'
+            // on the following statement cannot attach as binary operators.
+            e = parsePrimaryExpr(true);
+        } else {
+            e = parseExpr(true);
+        }
         if (!e) {
             synchronizeStmt();
             continue;
@@ -1629,16 +1637,7 @@ Expr *Parser::parseSizeOrAlignOf(ExprKind kind) {
         e->queryExpr = pe;
         e->queryIsType = false;
     } else if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Lt) {
-        // Speculative parse as generic type: sizeof(RingBuffer<u8, 128>)
-        size_t savedPos = pos_;
-        uint32_t savedErrs = diags_.errorCount();
-        // Suppress diagnostics during speculative probe
-        struct SpecGuard {
-            DiagnosticsEngine &d;
-            DiagnosticConsumer *prev;
-            SpecGuard(DiagnosticsEngine &de) : d(de), prev(de.consumer()) { (void)prev; }
-        };
-        // Save error count; only parse speculatively if matching closing '>' precedes ')'
+        // Probe ahead: only parse as generic type if a matching closing '>' precedes ')'
         int depth = 0;
         size_t scan = pos_ + 1;
         bool looksLikeGenericType = false;
@@ -1662,8 +1661,6 @@ Expr *Parser::parseSizeOrAlignOf(ExprKind kind) {
             }
             ++scan;
         }
-        (void)savedPos;
-        (void)savedErrs;
         if (looksLikeGenericType) {
             e->queryIsType = true;
             e->queryType = parseType();

@@ -171,7 +171,7 @@ def run_suite_examples(krustc: Path, root: Path) -> int:
                 continue
             run_args = [str(out_bin)]
             run_env = None
-            if t.stem in ("snake", "tetris"):
+            if t.stem in ("snake", "tetris", "pong", "breakout"):
                 run_args.extend(["--frames", "8"])
                 run_env = os.environ.copy()
                 run_env["SDL_VIDEODRIVER"] = "dummy"

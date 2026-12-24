@@ -75,6 +75,41 @@ bool isFloatOrFloatVar(TypePtr t, const TypeUnifier &u) {
     return t->isTypeVar() && t->typeVarKind == TypeVarKind::Float;
 }
 
+bool isLiteralLike(const Expr *e) {
+    while (e) {
+        if (e->kind == ExprKind::Paren) {
+            e = e->lhs;
+            continue;
+        }
+        if (e->kind == ExprKind::Unary &&
+            (e->op == TokenKind::Minus || e->op == TokenKind::Bang)) {
+            e = e->lhs;
+            continue;
+        }
+        return e->kind == ExprKind::IntLit || e->kind == ExprKind::FloatLit;
+    }
+    return false;
+}
+
+bool exprDiverges(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == ExprKind::If) {
+        return e->elseBranch && exprDiverges(e->thenBranch) && exprDiverges(e->elseBranch);
+    }
+    if (e->kind == ExprKind::Block) {
+        if (!e->tailExpr && !e->stmts.empty()) {
+            const Stmt *last = e->stmts.back();
+            if (last->kind == StmtKind::Return || last->kind == StmtKind::Break ||
+                last->kind == StmtKind::Continue) {
+                return true;
+            }
+            if (last->kind == StmtKind::Expr) return exprDiverges(last->expr);
+        }
+        if (e->tailExpr) return exprDiverges(e->tailExpr);
+    }
+    return false;
+}
+
 } // namespace
 
 Sema::Sema(ASTContext &ctx, SourceManager &sm, DiagnosticsEngine &diags)
@@ -1052,6 +1087,68 @@ void Sema::resolveFnAndImplHeaders(TranslationUnit *tu) {
     }
 }
 
+bool Sema::evalConstDecl(ConstDecl *cd, ConstEvaluator &ev) {
+    if (!cd) return false;
+    if (cd->evaluated) return true;
+    if (evaluatingConsts_.count(cd)) {
+        diags_.error(DiagID::InvalidConstExpr, cd->range,
+                     "cyclic constant definition involving '" + cd->name + "'");
+        return false;
+    }
+    evaluatingConsts_.insert(cd);
+    auto val = ev.eval(cd->valueExpr, cd->resolvedType);
+    evaluatingConsts_.erase(cd);
+    if (!val) return false;
+    cd->evaluated = true;
+    cd->resolvedIntVal = val->intBits;
+    cd->resolvedFloatVal = val->floatVal;
+    cd->resolvedBoolVal = val->boolVal;
+    return true;
+}
+
+bool Sema::evalEnumDecl(EnumDecl *ed, ConstEvaluator &ev) {
+    if (!ed) return false;
+    if (ed->evaluated) return true;
+    if (evaluatingEnums_.count(ed)) {
+        diags_.error(DiagID::InvalidConstExpr, ed->range,
+                     "cyclic enum definition involving '" + ed->name + "'");
+        return false;
+    }
+    evaluatingEnums_.insert(ed);
+    std::unordered_set<std::string> seenNames;
+    KrustI128 nextVal = 0;
+    for (auto &v : ed->variants) {
+        if (!seenNames.insert(v.name).second) {
+            diags_.error(DiagID::DuplicateVariant, v.range,
+                         "duplicate enum variant '" + v.name + "' in '" + ed->name + "'");
+        }
+        if (v.valueExpr) {
+            auto cv = ev.eval(v.valueExpr, ed->resolvedUnderlyingType);
+            if (cv) {
+                bool wasNeg = (v.valueExpr->kind == ExprKind::Unary && v.valueExpr->op == TokenKind::Minus);
+                if (!ev.fitsInIntType(cv->asSigned(), ed->resolvedUnderlyingType, wasNeg, cv->intBits)) {
+                    diags_.error(DiagID::EnumValueOverflow, v.range,
+                                 "enum variant '" + v.name + "' value does not fit in '" +
+                                     ed->resolvedUnderlyingType->toString() + "'");
+                }
+                nextVal = cv->asSigned();
+            }
+        } else {
+            if (!ev.fitsInIntType(nextVal, ed->resolvedUnderlyingType, nextVal < 0,
+                                  static_cast<KrustU128>(nextVal))) {
+                diags_.error(DiagID::EnumValueOverflow, v.range,
+                             "auto-incremented value of enum variant '" + v.name + "' overflows '" +
+                                 ed->resolvedUnderlyingType->toString() + "'");
+            }
+        }
+        v.resolvedValue = nextVal;
+        nextVal += 1;
+    }
+    evaluatingEnums_.erase(ed);
+    ed->evaluated = true;
+    return true;
+}
+
 void Sema::computeLayoutsAndConsts(TranslationUnit *tu) {
     (void)tu;
     auto &tc = ctx_.types();
@@ -1072,63 +1169,49 @@ void Sema::computeLayoutsAndConsts(TranslationUnit *tu) {
         }
     }
 
-    ConstEvaluator ev(tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); });
+    ConstEvaluator ev(
+        tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); },
+        [this, &ev](const ConstDecl *cd) { return evalConstDecl(const_cast<ConstDecl *>(cd), ev); },
+        [this, &ev](const EnumDecl *ed) { return evalEnumDecl(const_cast<EnumDecl *>(ed), ev); });
     for (ConstDecl *cd : allConsts_) {
-        auto val = ev.eval(cd->valueExpr, cd->resolvedType);
-        if (val) {
-            cd->evaluated = true;
-            cd->resolvedIntVal = val->intBits;
-            cd->resolvedFloatVal = val->floatVal;
-            cd->resolvedBoolVal = val->boolVal;
-        }
+        evalConstDecl(cd, ev);
     }
-    // Evaluate enum variant discriminants after const declarations so enums can reference consts
+    // Evaluate enum variant discriminants (lazy callbacks also support const <-> enum in any order)
     for (auto &[name, ed] : enums_) {
-        std::unordered_set<std::string> seenNames;
-        KrustI128 nextVal = 0;
-        for (auto &v : ed->variants) {
-            if (!seenNames.insert(v.name).second) {
-                diags_.error(DiagID::DuplicateVariant, v.range,
-                             "duplicate enum variant '" + v.name + "' in '" + ed->name + "'");
-            }
-            if (v.valueExpr) {
-                auto cv = ev.eval(v.valueExpr, ed->resolvedUnderlyingType);
-                if (cv) {
-                    bool wasNeg = (v.valueExpr->kind == ExprKind::Unary && v.valueExpr->op == TokenKind::Minus);
-                    if (!ev.fitsInIntType(cv->asSigned(), ed->resolvedUnderlyingType, wasNeg, cv->intBits)) {
-                        diags_.error(DiagID::EnumValueOverflow, v.range,
-                                     "enum variant '" + v.name + "' value does not fit in '" +
-                                         ed->resolvedUnderlyingType->toString() + "'");
-                    }
-                    nextVal = cv->asSigned();
-                }
-            } else {
-                if (!ev.fitsInIntType(nextVal, ed->resolvedUnderlyingType, nextVal < 0,
-                                      static_cast<KrustU128>(nextVal))) {
-                    diags_.error(DiagID::EnumValueOverflow, v.range,
-                                 "auto-incremented value of enum variant '" + v.name + "' overflows '" +
-                                     ed->resolvedUnderlyingType->toString() + "'");
-                }
-            }
-            v.resolvedValue = nextVal;
-            nextVal += 1;
-        }
+        evalEnumDecl(ed, ev);
     }
-    // Validate static initializers are constant expressions
+    // Validate static initializers and persist evaluated constant values for CodeGen
     for (StaticDecl *sd : allStatics_) {
         if (sd->isExtern || !sd->initExpr) continue;
         if (sd->resolvedType->isInt() || sd->resolvedType->isFloat() ||
             sd->resolvedType->isBool() || sd->resolvedType->isEnum() ||
             sd->resolvedType->isPtr()) {
-            // Allow null / integer / bool / float / const / cast const expressions
-            if (sd->initExpr->kind == ExprKind::Null) continue;
-            if (sd->initExpr->kind == ExprKind::CStringLit &&
-                sd->resolvedType->isPtr() && sd->resolvedType->isConstPtr &&
-                sd->resolvedType->pointee->isInt() && sd->resolvedType->pointee->bitWidth == 8 &&
-                !sd->resolvedType->pointee->isSigned) {
+            const Expr *unwrapped = sd->initExpr;
+            while (unwrapped->kind == ExprKind::Paren) unwrapped = unwrapped->lhs;
+            if (unwrapped->kind == ExprKind::Null || unwrapped->kind == ExprKind::CStringLit) {
                 continue;
             }
-            ev.eval(sd->initExpr, sd->resolvedType);
+            if (unwrapped->kind == ExprKind::Cast && unwrapped->lhs) {
+                const Expr *inner = unwrapped->lhs;
+                while (inner->kind == ExprKind::Paren) inner = inner->lhs;
+                if (inner->kind == ExprKind::Null || inner->kind == ExprKind::CStringLit) {
+                    continue;
+                }
+            }
+            auto cv = ev.eval(sd->initExpr, sd->resolvedType);
+            if (cv) {
+                if (cv->kind == ConstValue::Kind::Bool) {
+                    sd->constInitKind = StaticDecl::StaticConstKind::Bool;
+                    sd->constInitBoolVal = cv->boolVal;
+                    sd->constInitIntBits = cv->boolVal ? 1 : 0;
+                } else if (cv->kind == ConstValue::Kind::Float) {
+                    sd->constInitKind = StaticDecl::StaticConstKind::Float;
+                    sd->constInitFloatVal = cv->floatVal;
+                } else {
+                    sd->constInitKind = StaticDecl::StaticConstKind::Int;
+                    sd->constInitIntBits = cv->intBits;
+                }
+            }
         }
     }
 }
@@ -1535,11 +1618,6 @@ void Sema::finalizeCurrentFn() {
     }
 }
 
-void Sema::patchTypesDeep(Expr *e, const TypeUnifier &u) {
-    (void)e;
-    (void)u;
-}
-
 // ---------------------------------------------------------------------------
 // Statements & Blocks
 // ---------------------------------------------------------------------------
@@ -1620,7 +1698,7 @@ void Sema::checkStmt(Stmt *s) {
             }
             fc->typedStmts.push_back(s);
             if (!s->isWildcard) {
-                scopes_.insertValue({BindingKind::Local, s->varName, s->resolvedVarType, s, 0, s});
+                scopes_.setValue({BindingKind::Local, s->varName, s->resolvedVarType, s, 0, s});
                 fc->localLets.push_back(s);
             }
             return;
@@ -1656,6 +1734,13 @@ void Sema::checkStmt(Stmt *s) {
                                  "mismatched 'break' value type: expected '" +
                                      fc->unifier->resolveFinal(bt)->toString() + "', found '" +
                                      fc->unifier->resolveFinal(et)->toString() + "'");
+                }
+            } else {
+                TypePtr bt = fc->loopBreakTypes.back();
+                if (!fc->unifier->unifyAssignable(tc.unitTy(), bt)) {
+                    diags_.error(DiagID::TypeMismatch, s->range,
+                                 "mismatched 'break' value type: expected '" +
+                                     fc->unifier->resolveFinal(bt)->toString() + "', found '()'");
                 }
             }
             return;
@@ -2024,10 +2109,30 @@ TypePtr Sema::checkBinaryExpr(Expr *e, TypePtr expectedType) {
                     diags_.error(DiagID::GenericOpUnsupported, e->range,
                                  "cannot apply operator '" + std::string(tokenKindName(base)) +
                                      "' to unconstrained generic type");
+                } else if (base == TokenKind::Shl || base == TokenKind::Shr) {
+                    if (!isIntOrIntVar(ltR, *fc->unifier) || !isIntOrIntVar(rtR, *fc->unifier)) {
+                        diags_.error(DiagID::InvalidBinaryOp, e->range,
+                                     "shift assignment requires integer operands, got '" +
+                                         ltR->toString() + "' and '" + rtR->toString() + "'");
+                    }
                 } else if (!fc->unifier->unify(ltR, rtR)) {
                     diags_.error(DiagID::TypeMismatch, e->range,
                                  "mismatched types in compound assignment: '" + ltR->toString() +
                                      "' and '" + rtR->toString() + "'");
+                } else {
+                    TypePtr unified = fc->unifier->resolve(ltR);
+                    bool ok = false;
+                    if (base == TokenKind::Plus || base == TokenKind::Minus ||
+                        base == TokenKind::Star || base == TokenKind::Slash || base == TokenKind::Percent) {
+                        ok = isIntOrIntVar(unified, *fc->unifier) || isFloatOrFloatVar(unified, *fc->unifier);
+                    } else if (base == TokenKind::Amp || base == TokenKind::Pipe || base == TokenKind::Caret) {
+                        ok = isIntOrIntVar(unified, *fc->unifier) || unified->isBool();
+                    }
+                    if (!ok) {
+                        diags_.error(DiagID::InvalidBinaryOp, e->range,
+                                     "operator '" + std::string(tokenKindName(e->op)) +
+                                         "' cannot be applied to '" + unified->toString() + "'");
+                    }
                 }
             }
         } else {
@@ -2046,10 +2151,10 @@ TypePtr Sema::checkBinaryExpr(Expr *e, TypePtr expectedType) {
     if (e->op == TokenKind::AmpAmp || e->op == TokenKind::PipePipe) {
         TypePtr lt = checkExpr(e->lhs, tc.boolTy());
         TypePtr rt = checkExpr(e->rhs, tc.boolTy());
-        if (!fc->unifier->unify(lt, tc.boolTy())) {
+        if (!exprDiverges(e->lhs) && !fc->unifier->unify(lt, tc.boolTy())) {
             diags_.error(DiagID::TypeMismatch, e->lhs->range, "logical operator operand must be 'bool'");
         }
-        if (!fc->unifier->unify(rt, tc.boolTy())) {
+        if (!exprDiverges(e->rhs) && !fc->unifier->unify(rt, tc.boolTy())) {
             diags_.error(DiagID::TypeMismatch, e->rhs->range, "logical operator operand must be 'bool'");
         }
         return tc.boolTy();
@@ -2080,8 +2185,8 @@ TypePtr Sema::checkBinaryExpr(Expr *e, TypePtr expectedType) {
         return lt;
     }
 
-    // Pointer equality comparisons (*T == *T, *T == const *T, etc.)
-    if ((e->op == TokenKind::EqEq || e->op == TokenKind::BangEq) && lt->isPtr() && rt->isPtr()) {
+    // Pointer comparisons (*T == *T, *T == const *T, *T < const *T, etc.)
+    if (isComparisonOp(e->op) && lt->isPtr() && rt->isPtr()) {
         if (!fc->unifier->unifyAssignable(lt, rt) && !fc->unifier->unifyAssignable(rt, lt)) {
             diags_.error(DiagID::TypeMismatch, e->range,
                          "cannot compare incompatible pointer types '" + lt->toString() +
@@ -2164,6 +2269,36 @@ TypePtr Sema::checkCastExpr(Expr *e) {
     TypePtr src = checkExpr(e->lhs, nullptr);
     TypePtr srcR = fc->unifier->resolveFinal(src);
     if (!srcR->isError() && !target->isError()) {
+        TypePtr srcUnres = fc->unifier->resolve(src);
+        if (srcUnres && srcUnres->isTypeVar() && isLiteralLike(e->lhs) &&
+            srcUnres->typeVarKind == TypeVarKind::Int) {
+            if (target->isInt()) {
+                fc->unifier->unify(srcUnres, target);
+                return target;
+            }
+            if (target->isPtr()) {
+                fc->unifier->unify(srcUnres, ctx_.types().usizeTy());
+                return target;
+            }
+            if (target->isEnum() && target->enumDecl && target->enumDecl->resolvedUnderlyingType) {
+                fc->unifier->unify(srcUnres, target->enumDecl->resolvedUnderlyingType);
+                return target;
+            }
+            if (target->isFloat()) {
+                fc->unifier->unify(srcUnres, ctx_.types().i64Ty());
+                return target;
+            }
+        }
+        if (srcUnres && srcUnres->isTypeVar() && isLiteralLike(e->lhs) &&
+            srcUnres->typeVarKind == TypeVarKind::Float) {
+            if (target->isFloat()) {
+                fc->unifier->unify(srcUnres, target);
+                return target;
+            }
+            if (target->isNumeric() || target->isPtr() || target->isEnum()) {
+                return target;
+            }
+        }
         // If src is an unresolved ?Int / ?Float cast explicitly (e.g. `0 as u64`), allow!
         if (src->isTypeVar() && (src->typeVarKind == TypeVarKind::Int || src->typeVarKind == TypeVarKind::Float)) {
             if (target->isNumeric() || target->isPtr() || target->isEnum()) {
@@ -2240,7 +2375,36 @@ TypePtr Sema::checkCallExpr(Expr *e, TypePtr expectedType) {
                             return argTVars[t->genericParamIndex];
                         }
                         if (t->kind == TypeKind::Ptr) return tc.getPtrType(go(t->pointee), t->isConstPtr);
-                        if (t->kind == TypeKind::Array) return tc.getArrayType(go(t->elemType), t->arrayLen);
+                        if (t->kind == TypeKind::Array) {
+                            if (!t->symbolicArrayLen.empty()) {
+                                return tc.getSymbolicArrayType(go(t->elemType), t->symbolicArrayLen);
+                            }
+                            return tc.getArrayType(go(t->elemType), t->arrayLen);
+                        }
+                        if (t->kind == TypeKind::FnPtr) {
+                            std::vector<TypePtr> ps;
+                            ps.reserve(t->paramTypes.size());
+                            for (TypePtr p : t->paramTypes) ps.push_back(go(p));
+                            return tc.getFnPtrType(std::move(ps), go(t->returnType), t->isVariadic, t->abi);
+                        }
+                        if (t->kind == TypeKind::Struct && !t->genericArgs.empty()) {
+                            std::vector<GenericArgVal> sub;
+                            sub.reserve(t->genericArgs.size());
+                            for (const auto &ga : t->genericArgs) {
+                                if (ga.isType) sub.push_back(GenericArgVal::fromType(go(ga.typeArg)));
+                                else sub.push_back(ga);
+                            }
+                            return tc.getStructType(t->structDecl, std::move(sub));
+                        }
+                        if (t->kind == TypeKind::Union && !t->genericArgs.empty()) {
+                            std::vector<GenericArgVal> sub;
+                            sub.reserve(t->genericArgs.size());
+                            for (const auto &ga : t->genericArgs) {
+                                if (ga.isType) sub.push_back(GenericArgVal::fromType(go(ga.typeArg)));
+                                else sub.push_back(ga);
+                            }
+                            return tc.getUnionType(t->unionDecl, std::move(sub));
+                        }
                         return t;
                     };
                     return go(ty);
@@ -2623,6 +2787,8 @@ TypePtr Sema::checkStructInitExpr(Expr *e, TypePtr expectedType) {
             diags_.error(DiagID::TypeMismatch, e->fieldInits[0].value->range,
                          "field '" + e->fieldInits[0].name + "': expected '" + fty->toString() +
                              "', found '" + fc->unifier->resolveFinal(vt)->toString() + "'");
+        } else if (vt->isPtr() && fty->isPtr() && !vt->isConstPtr && fty->isConstPtr) {
+            e->fieldInits[0].value->resolvedHasImplicitConstConv = true;
         }
         return aggTy;
     }
@@ -2867,13 +3033,8 @@ TypePtr Sema::checkIfExpr(Expr *e, TypePtr expectedType) {
                          : checkBlock(e->elseBranch, expectedType ? expectedType : thenTy, true);
     if (!fc->unifier->unify(thenTy, elseTy)) {
         // Allow mismatch when one branch ends with explicit return / break / continue (diverging)
-        auto endsWithReturn = [](const Expr *blk) {
-            if (!blk || blk->kind != ExprKind::Block || blk->tailExpr || blk->stmts.empty()) return false;
-            StmtKind k = blk->stmts.back()->kind;
-            return k == StmtKind::Return || k == StmtKind::Break || k == StmtKind::Continue;
-        };
-        if (endsWithReturn(e->thenBranch)) return elseTy;
-        if (endsWithReturn(e->elseBranch)) return thenTy;
+        if (exprDiverges(e->thenBranch)) return elseTy;
+        if (exprDiverges(e->elseBranch)) return thenTy;
         if (expectedType && expectedType->isUnit()) return tc.unitTy();
         diags_.error(DiagID::TypeMismatch, e->range,
                      "'if' and 'else' branches have incompatible types: '" +
@@ -2934,13 +3095,24 @@ void Sema::checkMatchPattern(Pattern *pat, TypePtr scrutTy) {
             if (!isIntOrIntVar(scrutTy, *fc->unifier)) {
                 diags_.error(DiagID::InvalidMatchPattern, pat->range,
                              "byte pattern requires integer scrutinee type");
+            } else if (pat->intStart > pat->intEnd || (!pat->isInclusive && pat->intStart == pat->intEnd)) {
+                diags_.warn(DiagID::UnreachablePatternWarning, pat->range,
+                            "empty range pattern will never match");
             }
             return;
         case PatternKind::Int:
+            if (!isIntOrIntVar(scrutTy, *fc->unifier)) {
+                diags_.error(DiagID::InvalidMatchPattern, pat->range,
+                             "integer pattern does not match scrutinee type '" + scrutTy->toString() + "'");
+            }
+            return;
         case PatternKind::IntRange:
             if (!isIntOrIntVar(scrutTy, *fc->unifier)) {
                 diags_.error(DiagID::InvalidMatchPattern, pat->range,
                              "integer pattern does not match scrutinee type '" + scrutTy->toString() + "'");
+            } else if (pat->intStart > pat->intEnd || (!pat->isInclusive && pat->intStart == pat->intEnd)) {
+                diags_.warn(DiagID::UnreachablePatternWarning, pat->range,
+                            "empty range pattern will never match");
             }
             return;
         case PatternKind::EnumPath: {
@@ -2985,7 +3157,11 @@ void Sema::checkMatchExhaustiveness(const Expr *matchExpr, TypePtr scrutTy) {
             if (p->boolVal) hasTrue = true;
             else hasFalse = true;
         } else if (p->kind == PatternKind::EnumPath && p->resolvedEnum) {
-            coveredVariants.insert(p->resolvedVariantIndex);
+            if (!coveredVariants.insert(p->resolvedVariantIndex).second) {
+                diags_.error(DiagID::DuplicateMatchArm, p->range,
+                             "duplicate match arm for enum variant '" + p->enumName + "::" +
+                                 p->variantName + "'");
+            }
         } else if (p->kind == PatternKind::Or) {
             for (const Pattern *alt : p->alternatives) collect(alt);
         }
@@ -2994,6 +3170,7 @@ void Sema::checkMatchExhaustiveness(const Expr *matchExpr, TypePtr scrutTy) {
     for (const auto &arm : matchExpr->arms) {
         if (hasWildcard) {
             diags_.warn(DiagID::UnreachablePatternWarning, arm.range, "unreachable match arm after wildcard '_'");
+            continue;
         }
         collect(arm.pattern);
     }
@@ -3010,7 +3187,7 @@ void Sema::checkMatchExhaustiveness(const Expr *matchExpr, TypePtr scrutTy) {
                          "non-exhaustive match on enum '" + scrutTy->enumDecl->name +
                              "'; add missing variants or wildcard '_'");
         }
-    } else if (scrutTy->isInt()) {
+    } else if (isIntOrIntVar(scrutTy, *curFn()->unifier)) {
         diags_.error(DiagID::NonExhaustiveMatch, matchExpr->range,
                      "non-exhaustive match on integer type '" + scrutTy->toString() +
                          "'; add a wildcard '_' arm");
@@ -3034,7 +3211,7 @@ TypePtr Sema::checkMatchExpr(Expr *e, TypePtr expectedType) {
         checkMatchPattern(arm.pattern, scrutTy);
         TypePtr armTy = checkExpr(arm.body, expectedType ? expectedType : (anyArm ? resultTy : nullptr));
         anyArm = true;
-        if (!fc->unifier->unifyAssignable(armTy, resultTy)) {
+        if (!exprDiverges(arm.body) && !fc->unifier->unifyAssignable(armTy, resultTy)) {
             diags_.error(DiagID::TypeMismatch, arm.body->range,
                          "match arm type mismatch: expected '" +
                              fc->unifier->resolveFinal(resultTy)->toString() + "', found '" +

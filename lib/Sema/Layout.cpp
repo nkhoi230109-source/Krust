@@ -115,6 +115,13 @@ TypePtr LayoutCalculator::substituteFieldType(TypePtr ty, const std::vector<Gene
             }
             return types_.getArrayType(elem, ty->arrayLen);
         }
+        case TypeKind::FnPtr: {
+            std::vector<TypePtr> ps;
+            ps.reserve(ty->paramTypes.size());
+            for (TypePtr p : ty->paramTypes) ps.push_back(substituteFieldType(p, params, args));
+            return types_.getFnPtrType(std::move(ps), substituteFieldType(ty->returnType, params, args),
+                                       ty->isVariadic, ty->abi);
+        }
         case TypeKind::Struct: {
             if (ty->genericArgs.empty()) return ty;
             std::vector<GenericArgVal> subArgs;

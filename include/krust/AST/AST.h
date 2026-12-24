@@ -434,6 +434,7 @@ struct EnumDecl {
     TypeExpr *underlyingType = nullptr;
     TypePtr resolvedUnderlyingType = nullptr;
     std::vector<EnumVariantDecl> variants;
+    bool evaluated = false;
     TypePtr resolvedType = nullptr;
 };
 
@@ -464,6 +465,13 @@ struct ConstDecl {
 };
 
 struct StaticDecl {
+    enum class StaticConstKind : uint8_t {
+        None,
+        Int,
+        Float,
+        Bool,
+    };
+
     std::vector<Attribute> rawAttrs;
     DeclAttrs attrs;
     std::string name;
@@ -477,6 +485,11 @@ struct StaticDecl {
     std::string symbolName;
     bool isImported = false;
     FileID sourceFileID = kInvalidFileID;
+    // Evaluated constant initializer populated by Sema
+    StaticConstKind constInitKind = StaticConstKind::None;
+    KrustU128 constInitIntBits = 0;
+    double constInitFloatVal = 0.0;
+    bool constInitBoolVal = false;
 };
 
 struct FnDecl {
