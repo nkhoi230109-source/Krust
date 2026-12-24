@@ -70,7 +70,7 @@ Linker flags (`-lc`, `-lm`, `-lpthread`, `-ldl`, `-lSDL3`) are emitted automatic
 | `ipc.kr` | `<sys/ipc.h>`, `<sys/shm.h>` | `ftok`, `shmget`, `shmat`, `shmdt`, `shmctl`, `IPC_*` |
 | `linux.kr` | `<sys/eventfd.h>`, `<sys/timerfd.h>`, `<sys/signalfd.h>`, `<sys/sendfile.h>`, `<sys/random.h>` | `eventfd`, `timerfd_*`, `signalfd`, `sendfile`, `getrandom`, `syscall` |
 
-### `libstd/sdl3.kr` (Basic SDL3 Binding)
+### `libstd/SDL3/sdl3.kr` (Basic SDL3 Binding)
 
 - Kept separate from `std.kr`; links `libSDL3` automatically via `#[link("SDL3")]`.
 - ABI verified against **SDL 3.4.22** on Linux x86_64:
