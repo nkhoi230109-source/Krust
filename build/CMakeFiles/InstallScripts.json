@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/var/home/nkhoi/Projects/Krust/build/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
