@@ -1,0 +1,357 @@
+// Pong written in Krust using SDL3
+// Build:    ./build/krustc breakout_or_pong.kr -O2 -o pong
+// Play:     ./pong
+// Controls: W/S (left), Up/Down (right), P to pause, R/Enter/Space on game over, Q/Esc to quit
+// Smoke:    SDL_VIDEODRIVER=dummy ./pong --frames 10
+
+import "../libstd/SDL3/sdl3.kr";
+import "../libstd/libc/stdio.kr";
+import "../libstd/libc/stdlib.kr";
+import "../libstd/libc/string.kr";
+
+const WIN_W: i32 = 800;
+const WIN_H: i32 = 520;
+const HUD_H: i32 = 56;
+const PLAY_TOP: f32 = 68.0;
+const PLAY_BOTTOM: f32 = 504.0;
+const MARGIN_X: f32 = 24.0;
+
+const PADDLE_W: f32 = 14.0;
+const PADDLE_H: f32 = 88.0;
+const PADDLE_SPEED: f32 = 460.0;
+const BALL_SIZE: f32 = 14.0;
+const WIN_SCORE: i32 = 9;
+
+#[repr(C)]
+struct Paddle {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[repr(C)]
+struct Ball {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    size: f32,
+}
+
+struct PongGame {
+    left: Paddle,
+    right: Paddle,
+    ball: Ball,
+    score_left: i32,
+    score_right: i32,
+    paused: bool,
+    game_over: bool,
+    winner: i32, // 0 = none, 1 = left, 2 = right
+    rng_state: u64,
+    last_ticks_ms: u64,
+}
+
+impl PongGame {
+    fn next_rand(*self) -> u32 {
+        let x = self->rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self->rng_state = x;
+        (x >> 16) as u32
+    }
+
+    fn serve(*self, dir_sign: f32) {
+        let mid_y = (PLAY_TOP + PLAY_BOTTOM) * 0.5;
+        self->ball.x = (WIN_W as f32) * 0.5 - BALL_SIZE * 0.5;
+        self->ball.y = mid_y - BALL_SIZE * 0.5;
+
+        let r = (self->next_rand() % 100u32) as f32;
+        let vy_mag = 140.0 + (r / 100.0) * 160.0;
+        let vy_sign = if (self->next_rand() & 1u32) == 0u32 { -1.0 } else { 1.0 };
+
+        self->ball.vx = 340.0 * dir_sign;
+        self->ball.vy = vy_mag * vy_sign;
+    }
+
+    fn reset(*self, now_ms: u64) {
+        let mid_y = (PLAY_TOP + PLAY_BOTTOM) * 0.5;
+        self->left = Paddle {
+            x: MARGIN_X,
+            y: mid_y - PADDLE_H * 0.5,
+            w: PADDLE_W,
+            h: PADDLE_H,
+        };
+        self->right = Paddle {
+            x: (WIN_W as f32) - MARGIN_X - PADDLE_W,
+            y: mid_y - PADDLE_H * 0.5,
+            w: PADDLE_W,
+            h: PADDLE_H,
+        };
+        self->ball = Ball {
+            x: 0.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            size: BALL_SIZE,
+        };
+        self->score_left = 0;
+        self->score_right = 0;
+        self->paused = false;
+        self->game_over = false;
+        self->winner = 0;
+        self->last_ticks_ms = now_ms;
+        self->serve(1.0);
+    }
+
+    fn clamp_paddle(*self, p: *Paddle) {
+        if p->y < PLAY_TOP {
+            p->y = PLAY_TOP;
+        }
+        let max_y = PLAY_BOTTOM - p->h;
+        if p->y > max_y {
+            p->y = max_y;
+        }
+    }
+
+    fn step(*self, dt_sec: f32, keys: const *bool, numkeys: i32) {
+        if self->paused || self->game_over {
+            return;
+        }
+
+        let dt = dt_sec;
+        if dt > 0.05 { dt = 0.05; }
+        if dt < 0.0 { dt = 0.0; }
+
+        if keys != null::<bool>() {
+            let move_l: f32 = 0.0;
+            let move_r: f32 = 0.0;
+            if SDL_SCANCODE_W < numkeys && keys[SDL_SCANCODE_W] { move_l -= 1.0; }
+            if SDL_SCANCODE_S < numkeys && keys[SDL_SCANCODE_S] { move_l += 1.0; }
+            if SDL_SCANCODE_UP < numkeys && keys[SDL_SCANCODE_UP] { move_r -= 1.0; }
+            if SDL_SCANCODE_DOWN < numkeys && keys[SDL_SCANCODE_DOWN] { move_r += 1.0; }
+
+            self->left.y += move_l * PADDLE_SPEED * dt;
+            self->right.y += move_r * PADDLE_SPEED * dt;
+            self->clamp_paddle(&self->left);
+            self->clamp_paddle(&self->right);
+        }
+
+        self->ball.x += self->ball.vx * dt;
+        self->ball.y += self->ball.vy * dt;
+
+        // Top / bottom wall bounce
+        if self->ball.y <= PLAY_TOP {
+            self->ball.y = PLAY_TOP;
+            if self->ball.vy < 0.0 { self->ball.vy = -self->ball.vy; }
+        } else if (self->ball.y + self->ball.size) >= PLAY_BOTTOM {
+            self->ball.y = PLAY_BOTTOM - self->ball.size;
+            if self->ball.vy > 0.0 { self->ball.vy = -self->ball.vy; }
+        }
+
+        // Left paddle collision
+        if self->ball.vx < 0.0 &&
+           self->ball.x <= (self->left.x + self->left.w) &&
+           (self->ball.x + self->ball.size) >= self->left.x &&
+           (self->ball.y + self->ball.size) >= self->left.y &&
+           self->ball.y <= (self->left.y + self->left.h) {
+            let hit_pos = ((self->ball.y + self->ball.size * 0.5) - (self->left.y + self->left.h * 0.5)) / (self->left.h * 0.5);
+            if hit_pos < -1.0 { hit_pos = -1.0; }
+            if hit_pos > 1.0 { hit_pos = 1.0; }
+            let speed = 370.0;
+            self->ball.x = self->left.x + self->left.w;
+            self->ball.vx = speed;
+            self->ball.vy = hit_pos * 310.0;
+        }
+
+        // Right paddle collision
+        if self->ball.vx > 0.0 &&
+           (self->ball.x + self->ball.size) >= self->right.x &&
+           self->ball.x <= (self->right.x + self->right.w) &&
+           (self->ball.y + self->ball.size) >= self->right.y &&
+           self->ball.y <= (self->right.y + self->right.h) {
+            let hit_pos = ((self->ball.y + self->ball.size * 0.5) - (self->right.y + self->right.h * 0.5)) / (self->right.h * 0.5);
+            if hit_pos < -1.0 { hit_pos = -1.0; }
+            if hit_pos > 1.0 { hit_pos = 1.0; }
+            let speed = 370.0;
+            self->ball.x = self->right.x - self->ball.size;
+            self->ball.vx = -speed;
+            self->ball.vy = hit_pos * 310.0;
+        }
+
+        // Scoring
+        if (self->ball.x + self->ball.size) < 0.0 {
+            self->score_right += 1;
+            if self->score_right >= WIN_SCORE {
+                self->game_over = true;
+                self->winner = 2;
+            } else {
+                self->serve(-1.0);
+            }
+        } else if self->ball.x > (WIN_W as f32) {
+            self->score_left += 1;
+            if self->score_left >= WIN_SCORE {
+                self->game_over = true;
+                self->winner = 1;
+            } else {
+                self->serve(1.0);
+            }
+        }
+    }
+
+    fn render(*self, ren: *SDL_Renderer) {
+        // Background
+        SDL_SetRenderDrawColor(ren, 14u8, 17u8, 24u8, 255u8);
+        SDL_RenderClear(ren);
+
+        // HUD bar
+        let hud = SDL_FRect { x: 0.0, y: 0.0, w: WIN_W as f32, h: HUD_H as f32 };
+        SDL_SetRenderDrawColor(ren, 24u8, 29u8, 40u8, 255u8);
+        SDL_RenderFillRect(ren, &hud);
+
+        // Arena borders
+        let top_bar = SDL_FRect { x: 0.0, y: PLAY_TOP - 4.0, w: WIN_W as f32, h: 4.0 };
+        let bot_bar = SDL_FRect { x: 0.0, y: PLAY_BOTTOM, w: WIN_W as f32, h: 4.0 };
+        SDL_SetRenderDrawColor(ren, 62u8, 76u8, 102u8, 255u8);
+        SDL_RenderFillRect(ren, &top_bar);
+        SDL_RenderFillRect(ren, &bot_bar);
+
+        // Center dashed net
+        let y: f32 = PLAY_TOP + 6.0;
+        SDL_SetRenderDrawColor(ren, 48u8, 60u8, 82u8, 255u8);
+        while y < (PLAY_BOTTOM - 8.0) {
+            let dash = SDL_FRect { x: (WIN_W as f32) * 0.5 - 2.0, y: y, w: 4.0, h: 14.0 };
+            SDL_RenderFillRect(ren, &dash);
+            y += 24.0;
+        }
+
+        // Paddles
+        let lr = SDL_FRect { x: self->left.x, y: self->left.y, w: self->left.w, h: self->left.h };
+        let rr = SDL_FRect { x: self->right.x, y: self->right.y, w: self->right.w, h: self->right.h };
+        SDL_SetRenderDrawColor(ren, 86u8, 214u8, 178u8, 255u8);
+        SDL_RenderFillRect(ren, &lr);
+        SDL_SetRenderDrawColor(ren, 245u8, 166u8, 79u8, 255u8);
+        SDL_RenderFillRect(ren, &rr);
+
+        // Ball
+        let br = SDL_FRect { x: self->ball.x, y: self->ball.y, w: self->ball.size, h: self->ball.size };
+        SDL_SetRenderDrawColor(ren, 242u8, 245u8, 250u8, 255u8);
+        SDL_RenderFillRect(ren, &br);
+
+        // Score & status text
+        SDL_SetRenderDrawColor(ren, 220u8, 228u8, 240u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, 24.0, 20.0, c"P1 (W/S): %d", self->score_left);
+        SDL_RenderDebugTextFormat(ren, 345.0, 20.0, c"FIRST TO %d", WIN_SCORE);
+        SDL_RenderDebugTextFormat(ren, 640.0, 20.0, c"P2 (ARROWS): %d", self->score_right);
+
+        if self->paused {
+            SDL_RenderDebugText(ren, 360.0, 250.0, c"PAUSED (P)");
+        } else if self->game_over {
+            if self->winner == 1 {
+                SDL_RenderDebugText(ren, 315.0, 244.0, c"PLAYER 1 WINS! (R/ENTER)");
+            } else {
+                SDL_RenderDebugText(ren, 315.0, 244.0, c"PLAYER 2 WINS! (R/ENTER)");
+            }
+        }
+
+        SDL_RenderPresent(ren);
+    }
+}
+
+fn parse_max_frames(argc: i32, argv: const *const *u8) -> i32 {
+    let i = 1;
+    while i < argc {
+        if strcmp(argv[i], c"--frames") == 0 && (i + 1) < argc {
+            let n = atoi(argv[i + 1]);
+            if n > 0 { return n; }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main(argc: i32, argv: const *const *u8) -> i32 {
+    let max_frames = parse_max_frames(argc, argv);
+
+    if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
+        fprintf(stderr, c"SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    let win: *SDL_Window = null::<SDL_Window>();
+    let ren: *SDL_Renderer = null::<SDL_Renderer>();
+    if !SDL_CreateWindowAndRenderer(c"Krust Pong (SDL3)", WIN_W, WIN_H, 0u64, &win, &ren) {
+        fprintf(stderr, c"SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(ren, 1);
+
+    let now = SDL_GetTicks();
+    let game = PongGame {
+        left: Paddle { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        right: Paddle { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        ball: Ball { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, size: 0.0 },
+        score_left: 0,
+        score_right: 0,
+        paused: false,
+        game_over: false,
+        winner: 0,
+        rng_state: now ^ 0x9E3779B97F4A7C15u64,
+        last_ticks_ms: now,
+    };
+    let gp: *PongGame = &game;
+    if gp->rng_state == 0u64 {
+        gp->rng_state = 0xCAFEBABE12345678u64;
+    }
+    gp->reset(now);
+
+    let running = true;
+    let frames = 0;
+    let ev = SDL_Event { padding: [0u64; 16] };
+
+    while running {
+        while SDL_PollEvent(&ev) {
+            let et = ev.ev_type;
+            if et == SDL_EVENT_QUIT || et == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+                running = false;
+            } else if et == SDL_EVENT_KEY_DOWN {
+                let sc = ev.key.scancode;
+                if sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_Q {
+                    running = false;
+                } else if sc == SDL_SCANCODE_P && !ev.key.repeat {
+                    if !gp->game_over { gp->paused = !gp->paused; }
+                } else if sc == SDL_SCANCODE_R && !ev.key.repeat {
+                    gp->reset(SDL_GetTicks());
+                } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) && gp->game_over {
+                    gp->reset(SDL_GetTicks());
+                }
+            }
+        }
+
+        let t = SDL_GetTicks();
+        let dt_ms = t - gp->last_ticks_ms;
+        gp->last_ticks_ms = t;
+        let dt_sec = (dt_ms as f32) / 1000.0;
+        if max_frames > 0 && dt_sec < 0.016 {
+            dt_sec = 0.016;
+        }
+
+        let numkeys: i32 = 0;
+        let keys = SDL_GetKeyboardState(&numkeys);
+        gp->step(dt_sec, keys, numkeys);
+        gp->render(ren);
+        SDL_Delay(12u32);
+
+        frames += 1;
+        if max_frames > 0 && frames >= max_frames {
+            running = false;
+        }
+    }
+
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    0
+}
