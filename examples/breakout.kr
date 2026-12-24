@@ -1,0 +1,373 @@
+// Breakout (Gach Pha) written in Krust using SDL3
+// Build:    ./build/krustc examples/breakout.kr -O2 -o breakout
+// Play:     ./breakout
+// Controls: Left/Right or A/D to move paddle, P to pause, R/Enter/Space to restart, Q/Esc to quit
+// Smoke:    SDL_VIDEODRIVER=dummy ./breakout --frames 10
+
+import "../libstd/SDL3/sdl3.kr";
+import "../libstd/libc/stdio.kr";
+import "../libstd/libc/stdlib.kr";
+import "../libstd/libc/string.kr";
+
+const WIN_W: i32 = 800;
+const WIN_H: i32 = 580;
+const HUD_H: i32 = 54;
+const PLAY_TOP: f32 = 64.0;
+const PLAY_BOTTOM: f32 = 568.0;
+
+const COLS: usize = 10usize;
+const ROWS: usize = 5usize;
+const BRICK_COUNT: usize = 50usize; // 10 * 5
+
+const PADDLE_W: f32 = 112.0;
+const PADDLE_H: f32 = 16.0;
+const PADDLE_Y: f32 = 524.0;
+const PADDLE_SPEED: f32 = 520.0;
+const BALL_SIZE: f32 = 14.0;
+
+#[repr(C)]
+struct Brick {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hp: i32,
+    row: i32,
+}
+
+struct BreakoutGame {
+    paddle_x: f32,
+    ball_x: f32,
+    ball_y: f32,
+    ball_vx: f32,
+    ball_vy: f32,
+    bricks: [Brick; 50],
+    alive_bricks: i32,
+    score: i32,
+    lives: i32,
+    paused: bool,
+    won: bool,
+    game_over: bool,
+    last_ticks_ms: u64,
+}
+
+impl BreakoutGame {
+    fn init_bricks(*self) {
+        let margin_x: f32 = 24.0;
+        let gap: f32 = 8.0;
+        let usable_w = (WIN_W as f32) - margin_x * 2.0 - gap * ((COLS as f32) - 1.0);
+        let bw = usable_w / (COLS as f32);
+        let bh: f32 = 22.0;
+        let start_y: f32 = PLAY_TOP + 34.0;
+
+        let r: usize = 0usize;
+        while r < ROWS {
+            let c: usize = 0usize;
+            while c < COLS {
+                let idx = r * COLS + c;
+                let x = margin_x + (c as f32) * (bw + gap);
+                let y = start_y + (r as f32) * (bh + gap);
+                let hp = if r == 0 { 2 } else { 1 };
+                self->bricks[idx] = Brick {
+                    x: x,
+                    y: y,
+                    w: bw,
+                    h: bh,
+                    hp: hp,
+                    row: r as i32,
+                };
+                c += 1usize;
+            }
+            r += 1usize;
+        }
+        self->alive_bricks = BRICK_COUNT as i32;
+    }
+
+    fn reset_ball(*self) {
+        self->ball_x = self->paddle_x + PADDLE_W * 0.5 - BALL_SIZE * 0.5;
+        self->ball_y = PADDLE_Y - BALL_SIZE - 4.0;
+        self->ball_vx = 250.0;
+        self->ball_vy = -340.0;
+    }
+
+    fn reset(*self, now_ms: u64) {
+        self->paddle_x = ((WIN_W as f32) - PADDLE_W) * 0.5;
+        self->init_bricks();
+        self->reset_ball();
+        self->score = 0;
+        self->lives = 3;
+        self->paused = false;
+        self->won = false;
+        self->game_over = false;
+        self->last_ticks_ms = now_ms;
+    }
+
+    fn step(*self, dt_sec: f32, keys: const *bool, numkeys: i32) {
+        if self->paused || self->won || self->game_over {
+            return;
+        }
+
+        let dt = dt_sec;
+        if dt > 0.05 { dt = 0.05; }
+        if dt < 0.0 { dt = 0.0; }
+
+        if keys != null::<bool>() {
+            let dir: f32 = 0.0;
+            if (SDL_SCANCODE_LEFT < numkeys && keys[SDL_SCANCODE_LEFT]) ||
+               (SDL_SCANCODE_A < numkeys && keys[SDL_SCANCODE_A]) {
+                dir -= 1.0;
+            }
+            if (SDL_SCANCODE_RIGHT < numkeys && keys[SDL_SCANCODE_RIGHT]) ||
+               (SDL_SCANCODE_D < numkeys && keys[SDL_SCANCODE_D]) {
+                dir += 1.0;
+            }
+            self->paddle_x += dir * PADDLE_SPEED * dt;
+            if self->paddle_x < 12.0 { self->paddle_x = 12.0; }
+            let max_x = (WIN_W as f32) - 12.0 - PADDLE_W;
+            if self->paddle_x > max_x { self->paddle_x = max_x; }
+        }
+
+        self->ball_x += self->ball_vx * dt;
+        self->ball_y += self->ball_vy * dt;
+
+        // Left / right walls
+        if self->ball_x <= 8.0 {
+            self->ball_x = 8.0;
+            if self->ball_vx < 0.0 { self->ball_vx = -self->ball_vx; }
+        } else if (self->ball_x + BALL_SIZE) >= ((WIN_W as f32) - 8.0) {
+            self->ball_x = (WIN_W as f32) - 8.0 - BALL_SIZE;
+            if self->ball_vx > 0.0 { self->ball_vx = -self->ball_vx; }
+        }
+
+        // Ceiling
+        if self->ball_y <= PLAY_TOP {
+            self->ball_y = PLAY_TOP;
+            if self->ball_vy < 0.0 { self->ball_vy = -self->ball_vy; }
+        }
+
+        // Paddle bounce
+        if self->ball_vy > 0.0 &&
+           (self->ball_y + BALL_SIZE) >= PADDLE_Y &&
+           self->ball_y <= (PADDLE_Y + PADDLE_H) &&
+           (self->ball_x + BALL_SIZE) >= self->paddle_x &&
+           self->ball_x <= (self->paddle_x + PADDLE_W) {
+            let center_ball = self->ball_x + BALL_SIZE * 0.5;
+            let center_pad = self->paddle_x + PADDLE_W * 0.5;
+            let hit = (center_ball - center_pad) / (PADDLE_W * 0.5);
+            if hit < -1.0 { hit = -1.0; }
+            if hit > 1.0 { hit = 1.0; }
+            self->ball_y = PADDLE_Y - BALL_SIZE;
+            self->ball_vx = hit * 390.0;
+            self->ball_vy = -350.0;
+        }
+
+        // Brick collisions
+        let i: usize = 0usize;
+        while i < BRICK_COUNT {
+            if self->bricks[i].hp > 0 {
+                let bx = self->bricks[i].x;
+                let by = self->bricks[i].y;
+                let bw = self->bricks[i].w;
+                let bh = self->bricks[i].h;
+                if (self->ball_x + BALL_SIZE) >= bx &&
+                   self->ball_x <= (bx + bw) &&
+                   (self->ball_y + BALL_SIZE) >= by &&
+                   self->ball_y <= (by + bh) {
+                    self->bricks[i].hp -= 1;
+                    if self->bricks[i].hp <= 0 {
+                        self->alive_bricks -= 1;
+                        self->score += (5 - self->bricks[i].row) * 20;
+                    } else {
+                        self->score += 15;
+                    }
+
+                    let overlap_l = (self->ball_x + BALL_SIZE) - bx;
+                    let overlap_r = (bx + bw) - self->ball_x;
+                    let overlap_t = (self->ball_y + BALL_SIZE) - by;
+                    let overlap_b = (by + bh) - self->ball_y;
+                    let min_x = if overlap_l < overlap_r { overlap_l } else { overlap_r };
+                    let min_y = if overlap_t < overlap_b { overlap_t } else { overlap_b };
+
+                    if min_x < min_y {
+                        self->ball_vx = -self->ball_vx;
+                    } else {
+                        self->ball_vy = -self->ball_vy;
+                    }
+
+                    if self->alive_bricks <= 0 {
+                        self->won = true;
+                    }
+                    break;
+                }
+            }
+            i += 1usize;
+        }
+
+        // Bottom miss
+        if self->ball_y > PLAY_BOTTOM {
+            self->lives -= 1;
+            if self->lives <= 0 {
+                self->lives = 0;
+                self->game_over = true;
+            } else {
+                self->reset_ball();
+            }
+        }
+    }
+
+    fn render(*self, ren: *SDL_Renderer) {
+        SDL_SetRenderDrawColor(ren, 15u8, 18u8, 26u8, 255u8);
+        SDL_RenderClear(ren);
+
+        // HUD
+        let hud = SDL_FRect { x: 0.0, y: 0.0, w: WIN_W as f32, h: HUD_H as f32 };
+        SDL_SetRenderDrawColor(ren, 26u8, 31u8, 44u8, 255u8);
+        SDL_RenderFillRect(ren, &hud);
+
+        // Bricks
+        let i: usize = 0usize;
+        while i < BRICK_COUNT {
+            if self->bricks[i].hp > 0 {
+                let b = self->bricks[i];
+                let rect = SDL_FRect { x: b.x, y: b.y, w: b.w, h: b.h };
+                if b.row == 0 {
+                    if b.hp == 2 { SDL_SetRenderDrawColor(ren, 232u8, 86u8, 98u8, 255u8); }
+                    else { SDL_SetRenderDrawColor(ren, 245u8, 140u8, 148u8, 255u8); }
+                } else if b.row == 1 {
+                    SDL_SetRenderDrawColor(ren, 245u8, 166u8, 79u8, 255u8);
+                } else if b.row == 2 {
+                    SDL_SetRenderDrawColor(ren, 242u8, 214u8, 84u8, 255u8);
+                } else if b.row == 3 {
+                    SDL_SetRenderDrawColor(ren, 86u8, 214u8, 178u8, 255u8);
+                } else {
+                    SDL_SetRenderDrawColor(ren, 96u8, 168u8, 248u8, 255u8);
+                }
+                SDL_RenderFillRect(ren, &rect);
+            }
+            i += 1usize;
+        }
+
+        // Paddle
+        let pad = SDL_FRect { x: self->paddle_x, y: PADDLE_Y, w: PADDLE_W, h: PADDLE_H };
+        SDL_SetRenderDrawColor(ren, 226u8, 234u8, 248u8, 255u8);
+        SDL_RenderFillRect(ren, &pad);
+
+        // Ball
+        let ball = SDL_FRect { x: self->ball_x, y: self->ball_y, w: BALL_SIZE, h: BALL_SIZE };
+        SDL_SetRenderDrawColor(ren, 255u8, 255u8, 255u8, 255u8);
+        SDL_RenderFillRect(ren, &ball);
+
+        // HUD text
+        SDL_SetRenderDrawColor(ren, 224u8, 232u8, 244u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, 24.0, 20.0, c"SCORE: %d", self->score);
+        SDL_RenderDebugTextFormat(ren, 340.0, 20.0, c"BRICKS: %d", self->alive_bricks);
+        SDL_RenderDebugTextFormat(ren, 665.0, 20.0, c"LIVES: %d", self->lives);
+
+        if self->paused {
+            SDL_RenderDebugText(ren, 355.0, 320.0, c"PAUSED (P)");
+        } else if self->won {
+            SDL_RenderDebugText(ren, 310.0, 320.0, c"STAGE CLEAR! (R/ENTER)");
+        } else if self->game_over {
+            SDL_RenderDebugText(ren, 310.0, 320.0, c"GAME OVER! (R/ENTER)");
+        }
+
+        SDL_RenderPresent(ren);
+    }
+}
+
+fn parse_max_frames(argc: i32, argv: const *const *u8) -> i32 {
+    let i = 1;
+    while i < argc {
+        if strcmp(argv[i], c"--frames") == 0 && (i + 1) < argc {
+            let n = atoi(argv[i + 1]);
+            if n > 0 { return n; }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main(argc: i32, argv: const *const *u8) -> i32 {
+    let max_frames = parse_max_frames(argc, argv);
+
+    if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
+        fprintf(stderr, c"SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    let win: *SDL_Window = null::<SDL_Window>();
+    let ren: *SDL_Renderer = null::<SDL_Renderer>();
+    if !SDL_CreateWindowAndRenderer(c"Krust Breakout (SDL3)", WIN_W, WIN_H, 0u64, &win, &ren) {
+        fprintf(stderr, c"SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(ren, 1);
+
+    let now = SDL_GetTicks();
+    let game = BreakoutGame {
+        paddle_x: 0.0,
+        ball_x: 0.0,
+        ball_y: 0.0,
+        ball_vx: 0.0,
+        ball_vy: 0.0,
+        bricks: [Brick { x: 0.0, y: 0.0, w: 0.0, h: 0.0, hp: 0, row: 0 }; 50],
+        alive_bricks: 0,
+        score: 0,
+        lives: 3,
+        paused: false,
+        won: false,
+        game_over: false,
+        last_ticks_ms: now,
+    };
+    let gp: *BreakoutGame = &game;
+    gp->reset(now);
+
+    let running = true;
+    let frames = 0;
+    let ev = SDL_Event { padding: [0u64; 16] };
+
+    while running {
+        while SDL_PollEvent(&ev) {
+            let et = ev.ev_type;
+            if et == SDL_EVENT_QUIT || et == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+                running = false;
+            } else if et == SDL_EVENT_KEY_DOWN {
+                let sc = ev.key.scancode;
+                if sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_Q {
+                    running = false;
+                } else if sc == SDL_SCANCODE_P && !ev.key.repeat {
+                    if !gp->game_over && !gp->won { gp->paused = !gp->paused; }
+                } else if sc == SDL_SCANCODE_R && !ev.key.repeat {
+                    gp->reset(SDL_GetTicks());
+                } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) && (gp->game_over || gp->won) {
+                    gp->reset(SDL_GetTicks());
+                }
+            }
+        }
+
+        let t = SDL_GetTicks();
+        let dt_ms = t - gp->last_ticks_ms;
+        gp->last_ticks_ms = t;
+        let dt_sec = (dt_ms as f32) / 1000.0;
+        if max_frames > 0 && dt_sec < 0.016 {
+            dt_sec = 0.016;
+        }
+
+        let numkeys: i32 = 0;
+        let keys = SDL_GetKeyboardState(&numkeys);
+        gp->step(dt_sec, keys, numkeys);
+        gp->render(ren);
+        SDL_Delay(12u32);
+
+        frames += 1;
+        if max_frames > 0 && frames >= max_frames {
+            running = false;
+        }
+    }
+
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    0
+}
