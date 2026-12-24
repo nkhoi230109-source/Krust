@@ -1,0 +1,3049 @@
+#include "krust/Sema/Sema.h"
+#include "krust/Lex/Lexer.h"
+#include "krust/Parse/Parser.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <set>
+
+namespace krust {
+
+namespace {
+
+bool isPromotedVarArgType(TypePtr t) {
+    if (!t) return false;
+    if (t->isBool()) return true;
+    if (t->isInt() && t->bitWidth < 32) return true;
+    if (t->isFloat() && t->bitWidth == 32) return true;
+    return false;
+}
+
+bool isCompoundAssign(TokenKind op) {
+    return isAssignOp(op) && op != TokenKind::Eq;
+}
+
+TokenKind compoundBaseOp(TokenKind op) {
+    switch (op) {
+        case TokenKind::PlusEq: return TokenKind::Plus;
+        case TokenKind::MinusEq: return TokenKind::Minus;
+        case TokenKind::StarEq: return TokenKind::Star;
+        case TokenKind::SlashEq: return TokenKind::Slash;
+        case TokenKind::PercentEq: return TokenKind::Percent;
+        case TokenKind::AmpEq: return TokenKind::Amp;
+        case TokenKind::PipeEq: return TokenKind::Pipe;
+        case TokenKind::CaretEq: return TokenKind::Caret;
+        case TokenKind::ShlEq: return TokenKind::Shl;
+        case TokenKind::ShrEq: return TokenKind::Shr;
+        default: return op;
+    }
+}
+
+bool isComparisonOp(TokenKind op) {
+    switch (op) {
+        case TokenKind::EqEq:
+        case TokenKind::BangEq:
+        case TokenKind::Lt:
+        case TokenKind::LtEq:
+        case TokenKind::Gt:
+        case TokenKind::GtEq:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::string pathToString(const std::vector<PathSegment> &segs) {
+    std::string s;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        if (i > 0) s += "::";
+        s += segs[i].name;
+    }
+    return s;
+}
+
+bool isIntOrIntVar(TypePtr t, const TypeUnifier &u) {
+    t = u.resolve(t);
+    if (!t) return false;
+    if (t->isInt()) return true;
+    return t->isTypeVar() && t->typeVarKind == TypeVarKind::Int;
+}
+
+bool isFloatOrFloatVar(TypePtr t, const TypeUnifier &u) {
+    t = u.resolve(t);
+    if (!t) return false;
+    if (t->isFloat()) return true;
+    return t->isTypeVar() && t->typeVarKind == TypeVarKind::Float;
+}
+
+} // namespace
+
+Sema::Sema(ASTContext &ctx, SourceManager &sm, DiagnosticsEngine &diags)
+    : ctx_(ctx), sm_(sm), diags_(diags), layout_(ctx.types(), diags) {}
+
+// ---------------------------------------------------------------------------
+// Top-level driver
+// ---------------------------------------------------------------------------
+
+bool Sema::analyze(TranslationUnit *tu) {
+    if (!tu) return false;
+
+    // Seed import stack with main file to detect self-import cycles
+    std::string mainPath(sm_.getFilePath(tu->mainFileID));
+    std::string mainCanon = SourceManager::canonicalizePath(mainPath);
+    importedPaths_.insert(mainCanon);
+    importStack_.push_back(mainCanon);
+
+    resolveImports(tu);
+    collectTopLevelDecls(tu);
+    resolveAggregateHeaders(tu);
+    resolveStaticAndConstHeaders(tu);
+    resolveFnAndImplHeaders(tu);
+    computeLayoutsAndConsts(tu);
+
+    // Pass 4: Check non-generic function and method bodies
+    for (FnDecl *fn : allFns_) {
+        if (fn->isGeneric() || fn->isImported || !fn->body) continue;
+        checkFnBody(fn);
+    }
+    for (ImplBlock *impl : allImpls_) {
+        if (!impl->resolvedStruct || impl->resolvedStruct->isGeneric() || !impl->genericParams.empty()) {
+            continue;
+        }
+        for (MethodDecl *m : impl->methods) {
+            if (m->isGeneric() || m->isImported || !m->body) continue;
+            checkMethodBody(m);
+        }
+    }
+
+    // Pass 5: Drain Monomorphizer worklist (handles transitive generics)
+    processMonomorphizationQueue(tu);
+
+    // Pass 6: Sanity-check uninstantiated generic template bodies (disallow behavioral inference)
+    for (FnDecl *fn : allFns_) {
+        if (!fn->isGeneric() || fn->isImported || !fn->body) continue;
+        checkFnBody(fn);
+    }
+    for (ImplBlock *impl : allImpls_) {
+        if (!impl->resolvedStruct) continue;
+        bool isGenImpl = impl->resolvedStruct->isGeneric() || !impl->genericParams.empty();
+        for (MethodDecl *m : impl->methods) {
+            if (m->isImported || !m->body) continue;
+            if (!isGenImpl && !m->isGeneric()) continue;
+            checkMethodBody(m);
+        }
+    }
+
+    // Validate main signature if defined in this TU
+    for (FnDecl *fn : allFns_) {
+        if (!fn->isImported && fn->name == "main") {
+            validateMainFn(fn);
+        }
+    }
+
+    tu->instantiatedFns = mono_.allFnInsts();
+    tu->instantiatedMethods = mono_.allMethodInsts();
+    tu->instantiatedAggregates = mono_.aggregates();
+    return !diags_.hasErrors();
+}
+
+// ---------------------------------------------------------------------------
+// Imports
+// ---------------------------------------------------------------------------
+
+void Sema::resolveImports(TranslationUnit *tu) {
+    // Snapshot initial decl list so appended imported decls are processed cleanly
+    std::vector<Decl *> initial = tu->decls;
+    for (Decl *d : initial) {
+        if (d->kind == DeclKind::Import && d->importDecl) {
+            loadImportedFile(d->importDecl->path, d->sourceFileID, d->importDecl->pathRange, tu);
+        }
+    }
+}
+
+void Sema::loadImportedFile(const std::string &importPath, FileID fromFile, SourceRange range,
+                            TranslationUnit *tu) {
+    std::filesystem::path baseDir = std::filesystem::path(sm_.getFilePath(fromFile)).parent_path();
+    std::filesystem::path target = std::filesystem::path(importPath);
+    if (target.is_relative()) {
+        std::error_code ec;
+        std::filesystem::path candidate = baseDir.empty() ? target : (baseDir / target);
+        if (!std::filesystem::exists(candidate, ec)) {
+            for (const auto &dir : importPaths_) {
+                std::filesystem::path alt = std::filesystem::path(dir) / target;
+                if (std::filesystem::exists(alt, ec)) {
+                    candidate = alt;
+                    break;
+                }
+            }
+        }
+        target = candidate;
+    }
+    std::string canon = SourceManager::canonicalizePath(target.string());
+
+    if (std::find(importStack_.begin(), importStack_.end(), canon) != importStack_.end()) {
+        diags_.error(DiagID::ImportCycle, range, "import cycle detected for '" + importPath + "'");
+        return;
+    }
+    if (importedPaths_.count(canon)) {
+        return; // already loaded
+    }
+
+    std::string err;
+    auto fidOpt = sm_.loadFile(target.string(), &err);
+    if (!fidOpt) {
+        diags_.error(DiagID::FileNotFound, range, "failed to import '" + importPath + "': " + err);
+        return;
+    }
+
+    importedPaths_.insert(canon);
+    importStack_.push_back(canon);
+    tu->importedFiles.push_back(canon);
+
+    Lexer lexer(*fidOpt, sm_, diags_);
+    auto tokens = lexer.lexAll();
+    Parser parser(std::move(tokens), *fidOpt, ctx_, diags_);
+    TranslationUnit *importedTU = parser.parseTranslationUnit();
+
+    for (Decl *d : importedTU->decls) {
+        if (d->kind == DeclKind::Import && d->importDecl) {
+            loadImportedFile(d->importDecl->path, *fidOpt, d->importDecl->pathRange, tu);
+            continue;
+        }
+        // Check #[local] — local items stay private to their defining file
+        bool isLocal = false;
+        const std::vector<Attribute> *rawAttrs = nullptr;
+        switch (d->kind) {
+            case DeclKind::Function: rawAttrs = &d->fnDecl->rawAttrs; break;
+            case DeclKind::Static: rawAttrs = &d->staticDecl->rawAttrs; break;
+            case DeclKind::Const: rawAttrs = &d->constDecl->rawAttrs; break;
+            default: break;
+        }
+        if (rawAttrs) {
+            for (const auto &a : *rawAttrs) {
+                if (a.name == "local") isLocal = true;
+            }
+        }
+        if (isLocal) continue;
+
+        d->isImported = true;
+        if (d->kind == DeclKind::Function) d->fnDecl->isImported = true;
+        if (d->kind == DeclKind::Static) d->staticDecl->isImported = true;
+        if (d->kind == DeclKind::Impl) {
+            for (MethodDecl *m : d->implBlock->methods) m->isImported = true;
+        }
+        tu->decls.push_back(d);
+    }
+
+    importStack_.pop_back();
+}
+
+// ---------------------------------------------------------------------------
+// Attributes
+// ---------------------------------------------------------------------------
+
+DeclAttrs Sema::processAttrs(const std::vector<Attribute> &raw, const char *targetKind,
+                             bool allowRepr, bool allowLink, bool allowLocal, bool allowTLS,
+                             bool allowExport, bool allowInline) {
+    DeclAttrs out;
+    for (const auto &a : raw) {
+        if (a.name == "repr") {
+            if (!allowRepr) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[repr(...)] is not allowed on ") + targetKind);
+                continue;
+            }
+            for (const auto &arg : a.args) {
+                if (arg.ident == "C") {
+                    out.reprC = true;
+                } else if (arg.ident == "packed") {
+                    out.isPacked = true;
+                    if (!arg.nested.empty() && arg.nested[0].isInt) {
+                        uint64_t n = static_cast<uint64_t>(arg.nested[0].intVal);
+                        if (!LayoutCalculator::isPowerOfTwo(n)) {
+                            diags_.error(DiagID::InvalidPackedValue, a.range,
+                                         "#[packed(N)] alignment must be a power of two");
+                        } else {
+                            out.packedAlign = n;
+                        }
+                    }
+                } else if (arg.ident == "align" && !arg.nested.empty() && arg.nested[0].isInt) {
+                    uint64_t n = static_cast<uint64_t>(arg.nested[0].intVal);
+                    if (!LayoutCalculator::isPowerOfTwo(n)) {
+                        diags_.error(DiagID::InvalidAlignValue, a.range,
+                                     "#[align(N)] alignment must be a power of two");
+                    } else {
+                        out.hasAlign = true;
+                        out.alignValue = std::max(out.alignValue, n);
+                    }
+                }
+            }
+        } else if (a.name == "align") {
+            if (!allowRepr) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[align(...)] is not allowed on ") + targetKind);
+                continue;
+            }
+            if (a.args.size() != 1 || !a.args[0].isInt) {
+                diags_.error(DiagID::InvalidAlignValue, a.range, "#[align(N)] expects a single integer argument");
+                continue;
+            }
+            uint64_t n = static_cast<uint64_t>(a.args[0].intVal);
+            if (!LayoutCalculator::isPowerOfTwo(n)) {
+                diags_.error(DiagID::InvalidAlignValue, a.range, "#[align(N)] value must be a power of two");
+                continue;
+            }
+            out.hasAlign = true;
+            out.alignValue = std::max(out.alignValue, n);
+        } else if (a.name == "packed") {
+            if (!allowRepr) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[packed] is not allowed on ") + targetKind);
+                continue;
+            }
+            out.isPacked = true;
+            out.packedAlign = 1;
+            if (!a.args.empty()) {
+                if (a.args.size() != 1 || !a.args[0].isInt) {
+                    diags_.error(DiagID::InvalidPackedValue, a.range, "#[packed(N)] expects a single integer argument");
+                } else {
+                    uint64_t n = static_cast<uint64_t>(a.args[0].intVal);
+                    if (!LayoutCalculator::isPowerOfTwo(n)) {
+                        diags_.error(DiagID::InvalidPackedValue, a.range, "#[packed(N)] value must be a power of two");
+                    } else {
+                        out.packedAlign = n;
+                    }
+                }
+            }
+        } else if (a.name == "local") {
+            if (!allowLocal) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[local] is not allowed on ") + targetKind);
+                continue;
+            }
+            out.isLocal = true;
+        } else if (a.name == "thread_local") {
+            if (!allowTLS) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[thread_local] is not allowed on ") + targetKind);
+                continue;
+            }
+            out.isThreadLocal = true;
+        } else if (a.name == "link") {
+            if (!allowLink) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[link(...)] is not allowed on ") + targetKind);
+                continue;
+            }
+            for (const auto &arg : a.args) {
+                if (arg.isString && !arg.strVal.empty()) {
+                    out.linkLibs.push_back(arg.strVal);
+                } else {
+                    diags_.error(DiagID::InvalidAttribute, a.range, "#[link(\"lib\")] expects a library name string");
+                }
+            }
+        } else if (a.name == "export_name" || a.name == "link_name") {
+            if (!allowExport) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[export_name] is not allowed on ") + targetKind);
+                continue;
+            }
+            if (a.hasEqValue && a.eqIsString && !a.eqStrVal.empty()) {
+                out.exportName = a.eqStrVal;
+            } else {
+                diags_.error(DiagID::InvalidExportName, a.range, "#[export_name = \"symbol\"] expects a non-empty string");
+            }
+        } else if (a.name == "inline") {
+            if (!allowInline) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[inline] is not allowed on ") + targetKind);
+                continue;
+            }
+            out.isInline = true;
+        } else if (a.name == "no_inline") {
+            if (!allowInline) {
+                diags_.error(DiagID::InvalidAttrTarget, a.range,
+                             std::string("#[no_inline] is not allowed on ") + targetKind);
+                continue;
+            }
+            out.isNoInline = true;
+        } else {
+            diags_.error(DiagID::InvalidAttribute, a.range, "unknown attribute '#[" + a.name + "]'");
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Pass 1: Collect top-level declarations
+// ---------------------------------------------------------------------------
+
+void Sema::collectTopLevelDecls(TranslationUnit *tu) {
+    auto &tc = ctx_.types();
+    for (Decl *d : tu->decls) {
+        switch (d->kind) {
+            case DeclKind::Import:
+                break;
+            case DeclKind::Struct: {
+                auto *sd = d->structDecl;
+                sd->attrs = processAttrs(sd->rawAttrs, "struct", true, false, false, false, false, false);
+                if (scopes_.lookupTypeLocal(sd->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, sd->nameRange,
+                                 "duplicate type declaration '" + sd->name + "'");
+                } else {
+                    scopes_.insertType({TypeSymbolKind::Struct, sd->name, sd,
+                                        sd->isGeneric() ? nullptr : tc.getStructType(sd), 0});
+                    structs_[sd->name] = sd;
+                }
+                break;
+            }
+            case DeclKind::Union: {
+                auto *ud = d->unionDecl;
+                ud->attrs = processAttrs(ud->rawAttrs, "union", true, false, false, false, false, false);
+                if (ud->fields.empty()) {
+                    diags_.error(DiagID::EmptyUnion, ud->nameRange,
+                                 "union '" + ud->name + "' must have at least one field");
+                }
+                if (scopes_.lookupTypeLocal(ud->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, ud->nameRange,
+                                 "duplicate type declaration '" + ud->name + "'");
+                } else {
+                    scopes_.insertType({TypeSymbolKind::Union, ud->name, ud,
+                                        ud->isGeneric() ? nullptr : tc.getUnionType(ud), 0});
+                    unions_[ud->name] = ud;
+                }
+                break;
+            }
+            case DeclKind::Enum: {
+                auto *ed = d->enumDecl;
+                ed->attrs = processAttrs(ed->rawAttrs, "enum", true, false, false, false, false, false);
+                if (scopes_.lookupTypeLocal(ed->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, ed->nameRange,
+                                 "duplicate type declaration '" + ed->name + "'");
+                } else {
+                    scopes_.insertType({TypeSymbolKind::Enum, ed->name, ed, tc.getEnumType(ed), 0});
+                    enums_[ed->name] = ed;
+                }
+                break;
+            }
+            case DeclKind::TypeAlias: {
+                auto *ta = d->typeAliasDecl;
+                if (scopes_.lookupTypeLocal(ta->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, ta->nameRange,
+                                 "duplicate type declaration '" + ta->name + "'");
+                } else {
+                    scopes_.insertType({TypeSymbolKind::TypeAlias, ta->name, ta, nullptr, 0});
+                    typeAliases_[ta->name] = ta;
+                }
+                break;
+            }
+            case DeclKind::Const: {
+                auto *cd = d->constDecl;
+                if (scopes_.lookupValueLocal(cd->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, cd->nameRange,
+                                 "duplicate declaration '" + cd->name + "'");
+                } else {
+                    scopes_.insertValue({BindingKind::Const, cd->name, nullptr, cd, 0, nullptr, d->isImported});
+                    allConsts_.push_back(cd);
+                }
+                break;
+            }
+            case DeclKind::Static: {
+                auto *sd = d->staticDecl;
+                sd->attrs = processAttrs(sd->rawAttrs, "static", false, false, true, true, true, false);
+                sd->symbolName = sd->attrs.exportName ? *sd->attrs.exportName : sd->name;
+                if (scopes_.lookupValueLocal(sd->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, sd->nameRange,
+                                 "duplicate declaration '" + sd->name + "'");
+                } else {
+                    scopes_.insertValue({BindingKind::Static, sd->name, nullptr, sd, 0, nullptr, sd->isImported});
+                    allStatics_.push_back(sd);
+                }
+                break;
+            }
+            case DeclKind::Function: {
+                auto *fn = d->fnDecl;
+                fn->attrs = processAttrs(fn->rawAttrs, "fn", false, false, true, false, true, true);
+                fn->symbolName = fn->attrs.exportName ? *fn->attrs.exportName : fn->name;
+                if (scopes_.lookupValueLocal(fn->name)) {
+                    diags_.error(DiagID::DuplicateDeclaration, fn->nameRange,
+                                 "duplicate function declaration '" + fn->name + "'");
+                } else {
+                    scopes_.insertValue({BindingKind::Function, fn->name, nullptr, fn, 0, nullptr, fn->isImported});
+                    allFns_.push_back(fn);
+                    fnMap_[fn->name] = fn;
+                }
+                break;
+            }
+            case DeclKind::ExternBlock: {
+                auto *eb = d->externBlock;
+                eb->attrs = processAttrs(eb->rawAttrs, "extern block", false, true, false, false, false, false);
+                for (const auto &lib : eb->attrs.linkLibs) {
+                    if (std::find(tu->linkLibs.begin(), tu->linkLibs.end(), lib) == tu->linkLibs.end()) {
+                        tu->linkLibs.push_back(lib);
+                    }
+                }
+                for (StaticDecl *sd : eb->statics) {
+                    sd->attrs = processAttrs(sd->rawAttrs, "extern static", false, false, false, true, true, false);
+                    sd->symbolName = sd->attrs.exportName ? *sd->attrs.exportName : sd->name;
+                    sd->isImported = d->isImported;
+                    if (!scopes_.lookupValueLocal(sd->name)) {
+                        scopes_.insertValue({BindingKind::Static, sd->name, nullptr, sd, 0, nullptr, sd->isImported});
+                        allStatics_.push_back(sd);
+                    } else if (!d->isImported) {
+                        diags_.error(DiagID::DuplicateDeclaration, sd->nameRange,
+                                     "duplicate declaration '" + sd->name + "'");
+                    }
+                }
+                for (FnDecl *fn : eb->functions) {
+                    fn->attrs = processAttrs(fn->rawAttrs, "extern fn", false, false, false, false, true, false);
+                    fn->symbolName = fn->attrs.exportName ? *fn->attrs.exportName : fn->name;
+                    fn->isImported = d->isImported;
+                    if (!scopes_.lookupValueLocal(fn->name)) {
+                        scopes_.insertValue({BindingKind::Function, fn->name, nullptr, fn, 0, nullptr, fn->isImported});
+                        allExternFns_.push_back(fn);
+                        fnMap_[fn->name] = fn;
+                    } else if (!d->isImported) {
+                        diags_.error(DiagID::DuplicateDeclaration, fn->nameRange,
+                                     "duplicate extern function '" + fn->name + "'");
+                    }
+                }
+                break;
+            }
+            case DeclKind::Impl:
+                allImpls_.push_back(d->implBlock);
+                break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type resolution
+// ---------------------------------------------------------------------------
+
+void Sema::resolveTypeAlias(TypeAliasDecl *ta) {
+    if (ta->resolvedType) return;
+    if (resolvingAliases_.count(ta->name)) {
+        diags_.error(DiagID::TypeAliasCycle, ta->nameRange,
+                     "cyclic type alias '" + ta->name + "'");
+        ta->resolvedType = ctx_.types().errorTy();
+        return;
+    }
+    resolvingAliases_.insert(ta->name);
+    ta->resolvedType = resolveTypeExpr(ta->targetType);
+    resolvingAliases_.erase(ta->name);
+    if (auto *sym = scopes_.lookupType(ta->name)) {
+        sym->resolvedType = ta->resolvedType;
+    }
+}
+
+void Sema::checkNoVoidValue(TypePtr ty, SourceRange range, const char *what) {
+    if (ty && ty->isVoid()) {
+        diags_.error(DiagID::VoidValueDisallowed, range,
+                     std::string("'void' cannot be used as ") + what +
+                         "; use '*void' / 'const *void' for opaque pointers or '()' for unit");
+    }
+}
+
+bool Sema::resolveGenericArgsForParams(const std::vector<GenericParam> &params,
+                                       std::vector<GenericArg> &args,
+                                       std::vector<GenericArgVal> &out,
+                                       SourceRange useRange) {
+    if (args.size() != params.size()) {
+        diags_.error(DiagID::InvalidGenericArity, useRange,
+                     "expected " + std::to_string(params.size()) + " generic argument(s), got " +
+                         std::to_string(args.size()));
+        return false;
+    }
+    out.clear();
+    out.reserve(params.size());
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (params[i].isConst) {
+            TypePtr constTy = params[i].resolvedConstType ? params[i].resolvedConstType : ctx_.types().usizeTy();
+            Expr *exprToEval = args[i].constExpr;
+            if (!exprToEval && args[i].typeArg && args[i].typeArg->kind == TypeExprKind::Named &&
+                args[i].typeArg->path.size() == 1) {
+                // Parser saw identifier `N` (e.g. RingBuffer<T, N>) in type position; look up const / const generic!
+                const std::string &cname = args[i].typeArg->path[0].name;
+                if (auto it = activeConstSubs_.find(cname); it != activeConstSubs_.end()) {
+                    out.push_back(GenericArgVal::fromConst(it->second.bits, it->second.type));
+                    args[i].hasResolvedConst = true;
+                    args[i].resolvedConstVal = it->second.bits;
+                    args[i].resolvedConstType = it->second.type;
+                    continue;
+                }
+                if (auto *vs = scopes_.lookupValue(cname)) {
+                    if (vs->kind == BindingKind::ConstGeneric) {
+                        out.push_back(GenericArgVal::fromConst(vs->constGenericVal, vs->type));
+                        args[i].hasResolvedConst = true;
+                        args[i].resolvedConstVal = vs->constGenericVal;
+                        args[i].resolvedConstType = vs->type;
+                        continue;
+                    }
+                    if (vs->kind == BindingKind::Const) {
+                        auto *cd = static_cast<const ConstDecl *>(vs->decl);
+                        if (cd->evaluated) {
+                            out.push_back(GenericArgVal::fromConst(cd->resolvedIntVal, cd->resolvedType));
+                            args[i].hasResolvedConst = true;
+                            args[i].resolvedConstVal = cd->resolvedIntVal;
+                            args[i].resolvedConstType = cd->resolvedType;
+                            continue;
+                        }
+                    }
+                }
+                diags_.error(DiagID::InvalidGenericArg, args[i].range,
+                             "expected constant value for const generic parameter '" + params[i].name + "'");
+                return false;
+            }
+            if (!exprToEval) {
+                diags_.error(DiagID::InvalidGenericArg, args[i].range,
+                             "expected constant expression for const generic parameter '" + params[i].name + "'");
+                return false;
+            }
+            ConstEvaluator ev(ctx_.types(), layout_, diags_, scopes_,
+                              [this](TypeExpr *te) { return resolveTypeExpr(te); });
+            auto val = ev.eval(exprToEval, constTy);
+            if (!val) return false;
+            args[i].hasResolvedConst = true;
+            args[i].resolvedConstVal = val->intBits;
+            args[i].resolvedConstType = constTy;
+            out.push_back(GenericArgVal::fromConst(val->intBits, constTy));
+        } else {
+            if (args[i].isConst || !args[i].typeArg) {
+                diags_.error(DiagID::InvalidGenericArg, args[i].range,
+                             "expected type argument for generic parameter '" + params[i].name + "'");
+                return false;
+            }
+            TypePtr ty = resolveTypeExpr(args[i].typeArg);
+            args[i].resolvedType = ty;
+            out.push_back(GenericArgVal::fromType(ty));
+        }
+    }
+    return true;
+}
+
+TypePtr Sema::resolveStructOrUnionType(const std::string &name, std::vector<GenericArg> &gargs,
+                                       SourceRange range) {
+    auto &tc = ctx_.types();
+    if (auto it = structs_.find(name); it != structs_.end()) {
+        StructDecl *sd = it->second;
+        if (sd->isGeneric()) {
+            std::vector<GenericArgVal> resolvedArgs;
+            if (!resolveGenericArgsForParams(sd->genericParams, gargs, resolvedArgs, range)) {
+                return tc.errorTy();
+            }
+            TypePtr st = tc.getStructType(sd, resolvedArgs);
+            if (!st->containsGenericOrUnresolved() && !st->containsTypeVar()) {
+                mono_.recordAggregate(st);
+            }
+            return st;
+        }
+        if (!gargs.empty()) {
+            diags_.error(DiagID::InvalidGenericArity, range,
+                         "struct '" + name + "' does not accept generic arguments");
+        }
+        return tc.getStructType(sd);
+    }
+    if (auto it = unions_.find(name); it != unions_.end()) {
+        UnionDecl *ud = it->second;
+        if (ud->isGeneric()) {
+            std::vector<GenericArgVal> resolvedArgs;
+            if (!resolveGenericArgsForParams(ud->genericParams, gargs, resolvedArgs, range)) {
+                return tc.errorTy();
+            }
+            TypePtr ut = tc.getUnionType(ud, resolvedArgs);
+            if (!ut->containsGenericOrUnresolved() && !ut->containsTypeVar()) {
+                mono_.recordAggregate(ut);
+            }
+            return ut;
+        }
+        if (!gargs.empty()) {
+            diags_.error(DiagID::InvalidGenericArity, range,
+                         "union '" + name + "' does not accept generic arguments");
+        }
+        return tc.getUnionType(ud);
+    }
+    return nullptr;
+}
+
+TypePtr Sema::resolveTypeExpr(TypeExpr *te) {
+    if (!te) return ctx_.types().unitTy();
+    auto &tc = ctx_.types();
+
+    switch (te->kind) {
+        case TypeExprKind::Unit:
+            te->resolvedType = tc.unitTy();
+            return te->resolvedType;
+        case TypeExprKind::Ptr: {
+            TypePtr pointee = resolveTypeExpr(te->pointee);
+            te->resolvedType = tc.getPtrType(pointee, false);
+            return te->resolvedType;
+        }
+        case TypeExprKind::ConstPtr: {
+            TypePtr pointee = resolveTypeExpr(te->pointee);
+            te->resolvedType = tc.getPtrType(pointee, true);
+            return te->resolvedType;
+        }
+        case TypeExprKind::Array: {
+            TypePtr elem = resolveTypeExpr(te->elemType);
+            checkNoVoidValue(elem, te->elemType->range, "an array element type");
+            if (te->arrayLen && te->arrayLen->kind == ExprKind::Path &&
+                te->arrayLen->path.size() == 1) {
+                const std::string &lenName = te->arrayLen->path[0].name;
+                if (auto it = activeConstSubs_.find(lenName); it != activeConstSubs_.end()) {
+                    uint64_t n = static_cast<uint64_t>(it->second.bits);
+                    if (n == 0) {
+                        diags_.error(DiagID::ArrayLengthNegativeOrZero, te->arrayLen->range,
+                                     "array length must be greater than zero");
+                    }
+                    te->resolvedType = tc.getArrayType(elem, n);
+                    return te->resolvedType;
+                }
+                if (auto *vs = scopes_.lookupValue(lenName)) {
+                    if (vs->kind == BindingKind::ConstGeneric) {
+                        te->resolvedType = tc.getSymbolicArrayType(elem, lenName);
+                        return te->resolvedType;
+                    }
+                }
+            }
+            ConstEvaluator ev(tc, layout_, diags_, scopes_,
+                              [this](TypeExpr *sub) { return resolveTypeExpr(sub); });
+            auto val = ev.eval(te->arrayLen, tc.usizeTy());
+            if (!val) {
+                te->resolvedType = tc.errorTy();
+                return te->resolvedType;
+            }
+            if (val->kind != ConstValue::Kind::Int || val->asSigned() <= 0) {
+                diags_.error(DiagID::ArrayLengthNegativeOrZero, te->arrayLen->range,
+                             "array length must be a positive constant integer");
+                te->resolvedType = tc.errorTy();
+                return te->resolvedType;
+            }
+            te->resolvedType = tc.getArrayType(elem, static_cast<uint64_t>(val->intBits));
+            return te->resolvedType;
+        }
+        case TypeExprKind::FnPtr: {
+            std::vector<TypePtr> ps;
+            for (TypeExpr *p : te->paramTypes) {
+                TypePtr pt = resolveTypeExpr(p);
+                checkNoVoidValue(pt, p->range, "a function parameter type");
+                ps.push_back(pt);
+            }
+            TypePtr ret = te->retType ? resolveTypeExpr(te->retType) : tc.unitTy();
+            te->resolvedType = tc.getFnPtrType(std::move(ps), ret, te->isVariadic, te->abi);
+            return te->resolvedType;
+        }
+        case TypeExprKind::Named: {
+            if (te->path.empty()) return tc.errorTy();
+            const std::string &name = te->path[0].name;
+            if (name == "Self") {
+                if (auto *ts = scopes_.lookupType("Self")) {
+                    te->resolvedType = ts->resolvedType;
+                    return te->resolvedType;
+                }
+                diags_.error(DiagID::UndefinedType, te->range, "'Self' is only valid inside an impl block");
+                return tc.errorTy();
+            }
+            if (auto it = activeTypeSubs_.find(name); it != activeTypeSubs_.end()) {
+                te->resolvedType = it->second;
+                return te->resolvedType;
+            }
+            if (TypePtr prim = tc.lookupPrimitive(name)) {
+                te->resolvedType = prim;
+                return prim;
+            }
+            if (auto *ts = scopes_.lookupType(name)) {
+                if (ts->kind == TypeSymbolKind::GenericParam) {
+                    te->resolvedType = ts->resolvedType;
+                    return te->resolvedType;
+                }
+                if (ts->kind == TypeSymbolKind::TypeAlias) {
+                    auto *ta = static_cast<TypeAliasDecl *>(const_cast<void *>(ts->decl));
+                    resolveTypeAlias(ta);
+                    te->resolvedType = ta->resolvedType;
+                    return te->resolvedType;
+                }
+                if (ts->kind == TypeSymbolKind::Enum) {
+                    te->resolvedType = tc.getEnumType(static_cast<const EnumDecl *>(ts->decl));
+                    return te->resolvedType;
+                }
+                if (ts->kind == TypeSymbolKind::Struct || ts->kind == TypeSymbolKind::Union) {
+                    TypePtr resolved = resolveStructOrUnionType(name, te->path[0].genericArgs, te->range);
+                    te->resolvedType = resolved ? resolved : tc.errorTy();
+                    return te->resolvedType;
+                }
+            }
+            diags_.error(DiagID::UndefinedType, te->range, "unknown type '" + name + "'");
+            te->resolvedType = tc.errorTy();
+            return te->resolvedType;
+        }
+    }
+    return tc.errorTy();
+}
+
+TypePtr Sema::substituteType(TypePtr ty, const std::vector<GenericParam> &params,
+                             const std::vector<GenericArgVal> &args) {
+    if (!ty || params.empty() || args.empty()) return ty;
+    auto &tc = ctx_.types();
+    switch (ty->kind) {
+        case TypeKind::GenericParam:
+            if (ty->genericParamIndex < args.size() && args[ty->genericParamIndex].isType) {
+                return args[ty->genericParamIndex].typeArg;
+            }
+            return ty;
+        case TypeKind::Ptr:
+            return tc.getPtrType(substituteType(ty->pointee, params, args), ty->isConstPtr);
+        case TypeKind::Array: {
+            TypePtr elem = substituteType(ty->elemType, params, args);
+            if (!ty->symbolicArrayLen.empty()) {
+                for (size_t i = 0; i < params.size() && i < args.size(); ++i) {
+                    if (params[i].isConst && params[i].name == ty->symbolicArrayLen && !args[i].isType) {
+                        return tc.getArrayType(elem, static_cast<uint64_t>(args[i].constArg.bits));
+                    }
+                }
+                return ty;
+            }
+            return tc.getArrayType(elem, ty->arrayLen);
+        }
+        case TypeKind::FnPtr: {
+            std::vector<TypePtr> ps;
+            for (TypePtr p : ty->paramTypes) ps.push_back(substituteType(p, params, args));
+            return tc.getFnPtrType(std::move(ps), substituteType(ty->returnType, params, args),
+                                   ty->isVariadic, ty->abi);
+        }
+        case TypeKind::Struct: {
+            if (ty->genericArgs.empty()) return ty;
+            std::vector<GenericArgVal> sub;
+            for (const auto &ga : ty->genericArgs) {
+                if (ga.isType) sub.push_back(GenericArgVal::fromType(substituteType(ga.typeArg, params, args)));
+                else sub.push_back(ga);
+            }
+            TypePtr st = tc.getStructType(ty->structDecl, std::move(sub));
+            if (!st->containsGenericOrUnresolved() && !st->containsTypeVar()) mono_.recordAggregate(st);
+            return st;
+        }
+        case TypeKind::Union: {
+            if (ty->genericArgs.empty()) return ty;
+            std::vector<GenericArgVal> sub;
+            for (const auto &ga : ty->genericArgs) {
+                if (ga.isType) sub.push_back(GenericArgVal::fromType(substituteType(ga.typeArg, params, args)));
+                else sub.push_back(ga);
+            }
+            TypePtr ut = tc.getUnionType(ty->unionDecl, std::move(sub));
+            if (!ut->containsGenericOrUnresolved() && !ut->containsTypeVar()) mono_.recordAggregate(ut);
+            return ut;
+        }
+        default:
+            return ty;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2 & 3: Headers, Layouts, Consts
+// ---------------------------------------------------------------------------
+
+void Sema::resolveAggregateHeaders(TranslationUnit *tu) {
+    auto &tc = ctx_.types();
+    for (Decl *d : tu->decls) {
+        if (d->kind == DeclKind::TypeAlias) {
+            resolveTypeAlias(d->typeAliasDecl);
+        } else if (d->kind == DeclKind::Enum) {
+            resolveEnumDecl(d->enumDecl);
+        }
+    }
+    for (Decl *d : tu->decls) {
+        if (d->kind == DeclKind::Struct) {
+            auto *sd = d->structDecl;
+            scopes_.push();
+            for (uint32_t i = 0; i < sd->genericParams.size(); ++i) {
+                auto &gp = sd->genericParams[i];
+                if (gp.isConst) {
+                    gp.resolvedConstType = resolveTypeExpr(gp.constType);
+                    if (!gp.resolvedConstType->isInt() && !gp.resolvedConstType->isBool()) {
+                        diags_.error(DiagID::InvalidGenericArg, gp.range,
+                                     "const generic parameter must have integer or bool type");
+                    }
+                    scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+                } else {
+                    TypePtr gpt = tc.getGenericParamType(gp.name, i);
+                    scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, i});
+                }
+            }
+            std::unordered_set<std::string> fieldNames;
+            for (auto &f : sd->fields) {
+                if (!fieldNames.insert(f.name).second) {
+                    diags_.error(DiagID::DuplicateField, f.range,
+                                 "duplicate field '" + f.name + "' in struct '" + sd->name + "'");
+                }
+                f.resolvedType = resolveTypeExpr(f.type);
+                checkNoVoidValue(f.resolvedType, f.type->range, "a struct field type");
+            }
+            if (!sd->isGeneric()) sd->resolvedType = tc.getStructType(sd);
+            scopes_.pop();
+        } else if (d->kind == DeclKind::Union) {
+            auto *ud = d->unionDecl;
+            scopes_.push();
+            for (uint32_t i = 0; i < ud->genericParams.size(); ++i) {
+                auto &gp = ud->genericParams[i];
+                if (gp.isConst) {
+                    gp.resolvedConstType = resolveTypeExpr(gp.constType);
+                    scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+                } else {
+                    TypePtr gpt = tc.getGenericParamType(gp.name, i);
+                    scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, i});
+                }
+            }
+            std::unordered_set<std::string> fieldNames;
+            for (auto &f : ud->fields) {
+                if (!fieldNames.insert(f.name).second) {
+                    diags_.error(DiagID::DuplicateField, f.range,
+                                 "duplicate field '" + f.name + "' in union '" + ud->name + "'");
+                }
+                f.resolvedType = resolveTypeExpr(f.type);
+                checkNoVoidValue(f.resolvedType, f.type->range, "a union field type");
+            }
+            if (!ud->isGeneric()) ud->resolvedType = tc.getUnionType(ud);
+            scopes_.pop();
+        }
+    }
+}
+
+void Sema::resolveEnumDecl(EnumDecl *ed) {
+    auto &tc = ctx_.types();
+    if (!ed->resolvedUnderlyingType) {
+        ed->resolvedUnderlyingType = resolveTypeExpr(ed->underlyingType);
+        if (!ed->resolvedUnderlyingType->isInt()) {
+            diags_.error(DiagID::TypeMismatch, ed->underlyingType->range,
+                         "enum underlying type must be an integer type (e.g. i32, u32), got '" +
+                             ed->resolvedUnderlyingType->toString() + "'");
+            ed->resolvedUnderlyingType = tc.i32Ty();
+        }
+        ed->resolvedType = tc.getEnumType(ed);
+    }
+}
+
+void Sema::resolveStaticAndConstHeaders(TranslationUnit *tu) {
+    (void)tu;
+    for (ConstDecl *cd : allConsts_) {
+        cd->resolvedType = resolveTypeExpr(cd->type);
+        checkNoVoidValue(cd->resolvedType, cd->type->range, "a const type");
+        if (auto *sym = scopes_.lookupValue(cd->name)) sym->type = cd->resolvedType;
+    }
+    for (StaticDecl *sd : allStatics_) {
+        sd->resolvedType = resolveTypeExpr(sd->type);
+        checkNoVoidValue(sd->resolvedType, sd->type->range, "a static variable type");
+        if (auto *sym = scopes_.lookupValue(sd->name)) sym->type = sd->resolvedType;
+    }
+}
+
+void Sema::resolveFnAndImplHeaders(TranslationUnit *tu) {
+    (void)tu;
+    auto &tc = ctx_.types();
+
+    auto resolveFnSig = [&](FnDecl *fn) {
+        scopes_.push();
+        for (uint32_t i = 0; i < fn->genericParams.size(); ++i) {
+            auto &gp = fn->genericParams[i];
+            if (gp.isConst) {
+                gp.resolvedConstType = resolveTypeExpr(gp.constType);
+                scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+            } else {
+                TypePtr gpt = tc.getGenericParamType(gp.name, i);
+                scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, i});
+            }
+        }
+        std::vector<TypePtr> ptypes;
+        for (auto &p : fn->params) {
+            p.resolvedType = resolveTypeExpr(p.type);
+            checkNoVoidValue(p.resolvedType, p.type->range, "a parameter type");
+            ptypes.push_back(p.resolvedType);
+        }
+        fn->resolvedRetType = fn->retType ? resolveTypeExpr(fn->retType) : tc.unitTy();
+        fn->resolvedFnType = tc.getFnPtrType(std::move(ptypes), fn->resolvedRetType, fn->isVariadic, fn->abi);
+        scopes_.pop();
+        if (auto *sym = scopes_.lookupValue(fn->name)) {
+            sym->type = fn->resolvedFnType;
+        }
+    };
+
+    for (FnDecl *fn : allExternFns_) resolveFnSig(fn);
+    for (FnDecl *fn : allFns_) resolveFnSig(fn);
+
+    for (ImplBlock *impl : allImpls_) {
+        // Verify impl targets a struct ONLY (explicit Krust rule)
+        if (!impl->targetType || impl->targetType->kind != TypeExprKind::Named ||
+            impl->targetType->path.empty()) {
+            diags_.error(DiagID::ImplOnNonStruct, impl->targetType ? impl->targetType->range : impl->range,
+                         "impl blocks are only allowed on structs");
+            continue;
+        }
+        const std::string &tname = impl->targetType->path[0].name;
+        auto it = structs_.find(tname);
+        if (it == structs_.end()) {
+            if (unions_.count(tname)) {
+                diags_.error(DiagID::ImplOnNonStruct, impl->targetType->range,
+                             "impl blocks are not allowed on union '" + tname + "' (structs only)");
+            } else if (enums_.count(tname)) {
+                diags_.error(DiagID::ImplOnNonStruct, impl->targetType->range,
+                             "impl blocks are not allowed on enum '" + tname + "' (structs only)");
+            } else if (tc.lookupPrimitive(tname)) {
+                diags_.error(DiagID::ImplOnNonStruct, impl->targetType->range,
+                             "impl blocks are not allowed on primitive type '" + tname + "' (structs only)");
+            } else {
+                diags_.error(DiagID::UndefinedType, impl->targetType->range,
+                             "unknown struct '" + tname + "' in impl block");
+            }
+            continue;
+        }
+        StructDecl *sd = it->second;
+        impl->resolvedStruct = sd;
+
+        scopes_.push();
+        for (uint32_t i = 0; i < impl->genericParams.size(); ++i) {
+            auto &gp = impl->genericParams[i];
+            if (gp.isConst) {
+                gp.resolvedConstType = resolveTypeExpr(gp.constType);
+                scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+            } else {
+                TypePtr gpt = tc.getGenericParamType(gp.name, i);
+                scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, i});
+            }
+        }
+        TypePtr selfTy = resolveTypeExpr(impl->targetType);
+        impl->resolvedSelfType = selfTy;
+        scopes_.insertType({TypeSymbolKind::SelfType, "Self", sd, selfTy, 0});
+
+        for (MethodDecl *m : impl->methods) {
+            m->attrs = processAttrs(m->rawAttrs, "method", false, false, false, false, true, true);
+            m->ownerStruct = sd;
+            m->ownerSelfType = selfTy;
+            if (findMethod(sd, m->name) != nullptr) {
+                diags_.error(DiagID::DuplicateMethod, m->nameRange,
+                             "duplicate method '" + m->name + "' on struct '" + sd->name + "'");
+            }
+            scopes_.push();
+            uint32_t baseIdx = static_cast<uint32_t>(impl->genericParams.size());
+            for (uint32_t j = 0; j < m->genericParams.size(); ++j) {
+                auto &gp = m->genericParams[j];
+                if (gp.isConst) {
+                    gp.resolvedConstType = resolveTypeExpr(gp.constType);
+                    scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+                } else {
+                    TypePtr gpt = tc.getGenericParamType(gp.name, baseIdx + j);
+                    scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, baseIdx + j});
+                }
+            }
+            std::vector<TypePtr> ptypes;
+            if (m->receiver == ReceiverKind::SelfValue) ptypes.push_back(selfTy);
+            else if (m->receiver == ReceiverKind::SelfPtr) ptypes.push_back(tc.getPtrType(selfTy, false));
+            for (auto &p : m->params) {
+                p.resolvedType = resolveTypeExpr(p.type);
+                checkNoVoidValue(p.resolvedType, p.type->range, "a parameter type");
+                ptypes.push_back(p.resolvedType);
+            }
+            m->resolvedRetType = m->retType ? resolveTypeExpr(m->retType) : tc.unitTy();
+            m->resolvedFnType = tc.getFnPtrType(std::move(ptypes), m->resolvedRetType, m->isVariadic, AbiKind::Krust);
+            m->symbolName = m->attrs.exportName
+                                ? *m->attrs.exportName
+                                : ("_K_" + sd->name + "_" + m->name);
+            scopes_.pop();
+            implMethods_[sd].push_back({impl, m});
+        }
+        scopes_.pop();
+    }
+}
+
+void Sema::computeLayoutsAndConsts(TranslationUnit *tu) {
+    (void)tu;
+    auto &tc = ctx_.types();
+    for (auto &[name, sd] : structs_) {
+        if (sd->isGeneric()) continue;
+        auto lay = layout_.computeRecordLayout(sd->resolvedType, sd->range);
+        if (lay) {
+            sd->layout = *lay;
+            sd->layoutComputed = true;
+        }
+    }
+    for (auto &[name, ud] : unions_) {
+        if (ud->isGeneric()) continue;
+        auto lay = layout_.computeRecordLayout(ud->resolvedType, ud->range);
+        if (lay) {
+            ud->layout = *lay;
+            ud->layoutComputed = true;
+        }
+    }
+
+    ConstEvaluator ev(tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); });
+    for (ConstDecl *cd : allConsts_) {
+        auto val = ev.eval(cd->valueExpr, cd->resolvedType);
+        if (val) {
+            cd->evaluated = true;
+            cd->resolvedIntVal = val->intBits;
+            cd->resolvedFloatVal = val->floatVal;
+            cd->resolvedBoolVal = val->boolVal;
+        }
+    }
+    // Evaluate enum variant discriminants after const declarations so enums can reference consts
+    for (auto &[name, ed] : enums_) {
+        std::unordered_set<std::string> seenNames;
+        KrustI128 nextVal = 0;
+        for (auto &v : ed->variants) {
+            if (!seenNames.insert(v.name).second) {
+                diags_.error(DiagID::DuplicateVariant, v.range,
+                             "duplicate enum variant '" + v.name + "' in '" + ed->name + "'");
+            }
+            if (v.valueExpr) {
+                auto cv = ev.eval(v.valueExpr, ed->resolvedUnderlyingType);
+                if (cv) {
+                    bool wasNeg = (v.valueExpr->kind == ExprKind::Unary && v.valueExpr->op == TokenKind::Minus);
+                    if (!ev.fitsInIntType(cv->asSigned(), ed->resolvedUnderlyingType, wasNeg, cv->intBits)) {
+                        diags_.error(DiagID::EnumValueOverflow, v.range,
+                                     "enum variant '" + v.name + "' value does not fit in '" +
+                                         ed->resolvedUnderlyingType->toString() + "'");
+                    }
+                    nextVal = cv->asSigned();
+                }
+            } else {
+                if (!ev.fitsInIntType(nextVal, ed->resolvedUnderlyingType, nextVal < 0,
+                                      static_cast<KrustU128>(nextVal))) {
+                    diags_.error(DiagID::EnumValueOverflow, v.range,
+                                 "auto-incremented value of enum variant '" + v.name + "' overflows '" +
+                                     ed->resolvedUnderlyingType->toString() + "'");
+                }
+            }
+            v.resolvedValue = nextVal;
+            nextVal += 1;
+        }
+    }
+    // Validate static initializers are constant expressions
+    for (StaticDecl *sd : allStatics_) {
+        if (sd->isExtern || !sd->initExpr) continue;
+        if (sd->resolvedType->isInt() || sd->resolvedType->isFloat() ||
+            sd->resolvedType->isBool() || sd->resolvedType->isEnum() ||
+            sd->resolvedType->isPtr()) {
+            // Allow null / integer / bool / float / const / cast const expressions
+            if (sd->initExpr->kind == ExprKind::Null) continue;
+            if (sd->initExpr->kind == ExprKind::CStringLit &&
+                sd->resolvedType->isPtr() && sd->resolvedType->isConstPtr &&
+                sd->resolvedType->pointee->isInt() && sd->resolvedType->pointee->bitWidth == 8 &&
+                !sd->resolvedType->pointee->isSigned) {
+                continue;
+            }
+            ev.eval(sd->initExpr, sd->resolvedType);
+        }
+    }
+}
+
+void Sema::validateMainFn(const FnDecl *fn) {
+    if (fn->isGeneric()) {
+        diags_.error(DiagID::InvalidMainSignature, fn->nameRange, "'main' cannot be generic");
+        return;
+    }
+    bool okRet = fn->resolvedRetType &&
+                 (fn->resolvedRetType->isUnit() ||
+                  (fn->resolvedRetType->isInt() && fn->resolvedRetType->bitWidth == 32 &&
+                   fn->resolvedRetType->isSigned));
+    if (!okRet) {
+        diags_.error(DiagID::InvalidMainSignature, fn->nameRange,
+                     "'main' must return 'i32' or '()'");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Method & Generic Instantiation
+// ---------------------------------------------------------------------------
+
+const MethodDecl *Sema::findMethod(const StructDecl *sd, const std::string &name,
+                                   const ImplBlock **outImpl) const {
+    auto it = implMethods_.find(sd);
+    if (it == implMethods_.end()) return nullptr;
+    for (const auto &entry : it->second) {
+        if (entry.method->name == name) {
+            if (outImpl) *outImpl = entry.impl;
+            return entry.method;
+        }
+    }
+    return nullptr;
+}
+
+FnDecl *Sema::instantiateFunction(const FnDecl *tmpl, const std::vector<GenericArgVal> &args,
+                                  SourceRange useRange) {
+    if (!tmpl || !tmpl->isGeneric()) return const_cast<FnDecl *>(tmpl);
+    std::string sym = Monomorphizer::mangleFn(tmpl, args);
+    if (FnDecl *existing = mono_.lookupFnInst(sym)) return existing;
+    if (monoDepth_ >= Monomorphizer::kMaxGenericDepth) {
+        diags_.error(DiagID::GenericDepthExceeded, useRange,
+                     "generic instantiation recursion limit exceeded for '" + tmpl->name + "'");
+        return nullptr;
+    }
+    auto *inst = ctx_.create<FnDecl>();
+    inst->rawAttrs = tmpl->rawAttrs;
+    inst->attrs = tmpl->attrs;
+    inst->name = tmpl->name;
+    inst->range = tmpl->range;
+    inst->nameRange = tmpl->nameRange;
+    inst->abi = tmpl->abi;
+    inst->isVariadic = tmpl->isVariadic;
+    inst->isMonomorphized = true;
+    inst->sourceFileID = tmpl->sourceFileID;
+    inst->symbolName = sym;
+    for (const auto &p : tmpl->params) {
+        ParamDecl np;
+        np.name = p.name;
+        np.range = p.range;
+        np.type = ctx_.cloneTypeExpr(p.type);
+        np.resolvedType = substituteType(p.resolvedType, tmpl->genericParams, args);
+        inst->params.push_back(std::move(np));
+    }
+    inst->retType = ctx_.cloneTypeExpr(tmpl->retType);
+    inst->resolvedRetType = substituteType(tmpl->resolvedRetType, tmpl->genericParams, args);
+    std::vector<TypePtr> ptypes;
+    for (const auto &p : inst->params) ptypes.push_back(p.resolvedType);
+    inst->resolvedFnType = ctx_.types().getFnPtrType(std::move(ptypes), inst->resolvedRetType,
+                                                     inst->isVariadic, inst->abi);
+    inst->body = ctx_.cloneExpr(tmpl->body);
+    mono_.enqueueFnInst({tmpl, inst, args, sym});
+    return inst;
+}
+
+MethodDecl *Sema::instantiateMethod(const MethodDecl *tmpl, TypePtr ownerSelfTy,
+                                    const std::vector<GenericArgVal> &ownerArgs,
+                                    const std::vector<GenericArgVal> &methodArgs,
+                                    SourceRange useRange) {
+    if (!tmpl) return nullptr;
+    std::string sym = Monomorphizer::mangleMethod(tmpl->ownerStruct, ownerArgs, tmpl, methodArgs);
+    if (MethodDecl *existing = mono_.lookupMethodInst(sym)) return existing;
+    if (monoDepth_ >= Monomorphizer::kMaxGenericDepth) {
+        diags_.error(DiagID::GenericDepthExceeded, useRange,
+                     "generic instantiation recursion limit exceeded for method '" + tmpl->name + "'");
+        return nullptr;
+    }
+    auto *inst = ctx_.create<MethodDecl>();
+    inst->rawAttrs = tmpl->rawAttrs;
+    inst->attrs = tmpl->attrs;
+    inst->name = tmpl->name;
+    inst->range = tmpl->range;
+    inst->nameRange = tmpl->nameRange;
+    inst->receiver = tmpl->receiver;
+    inst->receiverRange = tmpl->receiverRange;
+    inst->isVariadic = tmpl->isVariadic;
+    inst->isMonomorphized = true;
+    inst->sourceFileID = tmpl->sourceFileID;
+    inst->ownerStruct = tmpl->ownerStruct;
+    inst->ownerSelfType = ownerSelfTy;
+    inst->ownerGenericArgs = ownerArgs;
+    inst->symbolName = sym;
+    for (const auto &p : tmpl->params) {
+        ParamDecl np;
+        np.name = p.name;
+        np.range = p.range;
+        np.type = ctx_.cloneTypeExpr(p.type);
+        inst->params.push_back(std::move(np));
+    }
+    inst->retType = ctx_.cloneTypeExpr(tmpl->retType);
+    inst->body = ctx_.cloneExpr(tmpl->body);
+    mono_.enqueueMethodInst({tmpl, inst, ownerSelfTy, ownerArgs, methodArgs, sym});
+    return inst;
+}
+
+void Sema::processMonomorphizationQueue(TranslationUnit *tu) {
+    (void)tu;
+    PendingFnInst fnItem;
+    PendingMethodInst mItem;
+    while (true) {
+        if (mono_.popFnInst(fnItem)) {
+            ++monoDepth_;
+            checkFnBody(fnItem.instDecl, &fnItem.templateDecl->genericParams, &fnItem.args);
+            --monoDepth_;
+        } else if (mono_.popMethodInst(mItem)) {
+            ++monoDepth_;
+            const ImplBlock *impl = nullptr;
+            findMethod(mItem.templateDecl->ownerStruct, mItem.templateDecl->name, &impl);
+            std::vector<GenericParam> allParams;
+            std::vector<GenericArgVal> allArgs;
+            if (impl) {
+                for (const auto &gp : impl->genericParams) allParams.push_back(gp);
+            }
+            for (const auto &a : mItem.ownerArgs) allArgs.push_back(a);
+            for (const auto &gp : mItem.templateDecl->genericParams) allParams.push_back(gp);
+            for (const auto &a : mItem.methodArgs) allArgs.push_back(a);
+
+            // Resolve concrete param/ret types under active substitutions
+            auto savedTypeSubs = activeTypeSubs_;
+            auto savedConstSubs = activeConstSubs_;
+            activeTypeSubs_.clear();
+            activeConstSubs_.clear();
+            for (size_t i = 0; i < allParams.size() && i < allArgs.size(); ++i) {
+                if (allParams[i].isConst) {
+                    activeConstSubs_[allParams[i].name] = allArgs[i].constArg;
+                } else {
+                    activeTypeSubs_[allParams[i].name] = allArgs[i].typeArg;
+                }
+            }
+            scopes_.push();
+            scopes_.insertType({TypeSymbolKind::SelfType, "Self", mItem.templateDecl->ownerStruct,
+                                mItem.ownerSelfType, 0});
+            std::vector<TypePtr> ptypes;
+            if (mItem.instDecl->receiver == ReceiverKind::SelfValue) ptypes.push_back(mItem.ownerSelfType);
+            else if (mItem.instDecl->receiver == ReceiverKind::SelfPtr) {
+                ptypes.push_back(ctx_.types().getPtrType(mItem.ownerSelfType, false));
+            }
+            for (auto &p : mItem.instDecl->params) {
+                p.resolvedType = resolveTypeExpr(p.type);
+                ptypes.push_back(p.resolvedType);
+            }
+            mItem.instDecl->resolvedRetType =
+                mItem.instDecl->retType ? resolveTypeExpr(mItem.instDecl->retType) : ctx_.types().unitTy();
+            mItem.instDecl->resolvedFnType =
+                ctx_.types().getFnPtrType(std::move(ptypes), mItem.instDecl->resolvedRetType,
+                                          mItem.instDecl->isVariadic, AbiKind::Krust);
+            scopes_.pop();
+            activeTypeSubs_ = savedTypeSubs;
+            activeConstSubs_ = savedConstSubs;
+
+            checkMethodBody(mItem.instDecl, &allParams, &allArgs);
+            --monoDepth_;
+        } else {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Function & Method body checking
+// ---------------------------------------------------------------------------
+
+void Sema::checkFnBody(FnDecl *fn, const std::vector<GenericParam> *extraParams,
+                       const std::vector<GenericArgVal> *extraArgs) {
+    auto savedTypeSubs = activeTypeSubs_;
+    auto savedConstSubs = activeConstSubs_;
+    activeTypeSubs_.clear();
+    activeConstSubs_.clear();
+
+    scopes_.push();
+    FnContext fc;
+    fc.returnType = fn->resolvedRetType;
+    fc.isVariadic = fn->isVariadic;
+    fc.isGenericBody = fn->isGeneric();
+    fc.unifier = std::make_unique<TypeUnifier>(ctx_.types());
+    if (!fn->params.empty()) fc.lastFixedParamName = fn->params.back().name;
+
+    if (extraParams && extraArgs) {
+        for (size_t i = 0; i < extraParams->size() && i < extraArgs->size(); ++i) {
+            if ((*extraParams)[i].isConst) {
+                activeConstSubs_[(*extraParams)[i].name] = (*extraArgs)[i].constArg;
+                scopes_.insertValue({BindingKind::ConstGeneric, (*extraParams)[i].name,
+                                     (*extraArgs)[i].constArg.type, nullptr, (*extraArgs)[i].constArg.bits});
+            } else {
+                activeTypeSubs_[(*extraParams)[i].name] = (*extraArgs)[i].typeArg;
+                scopes_.insertType({TypeSymbolKind::GenericParam, (*extraParams)[i].name, nullptr,
+                                    (*extraArgs)[i].typeArg, static_cast<uint32_t>(i)});
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < fn->genericParams.size(); ++i) {
+            auto &gp = fn->genericParams[i];
+            if (gp.isConst) {
+                scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+            } else {
+                TypePtr gpt = ctx_.types().getGenericParamType(gp.name, i);
+                scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, i});
+            }
+        }
+    }
+
+    for (auto &p : fn->params) {
+        scopes_.insertValue({BindingKind::Param, p.name, p.resolvedType, &p});
+    }
+
+    fnStack_.push_back(std::move(fc));
+    TypePtr bodyTy = checkBlock(fn->body, fn->resolvedRetType, false);
+    if (!bodyTy->isError() && !fn->resolvedRetType->isUnit()) {
+        // Check if body ends with explicit return (diverging) — allow empty tail after return
+        bool endsWithReturn = false;
+        if (fn->body && !fn->body->tailExpr && !fn->body->stmts.empty()) {
+            Stmt *last = fn->body->stmts.back();
+            if (last->kind == StmtKind::Return) endsWithReturn = true;
+            if (last->kind == StmtKind::Expr && last->expr && last->expr->kind == ExprKind::Loop) {
+                endsWithReturn = true;
+            }
+        }
+        if (!endsWithReturn && !curFn()->unifier->unifyAssignable(bodyTy, fn->resolvedRetType)) {
+            diags_.error(DiagID::TypeMismatch, fn->body->range,
+                         "function '" + fn->name + "' expects return type '" +
+                             fn->resolvedRetType->toString() + "', found '" +
+                             curFn()->unifier->resolveFinal(bodyTy)->toString() + "'");
+        }
+    }
+    finalizeCurrentFn();
+    fnStack_.pop_back();
+    scopes_.pop();
+
+    activeTypeSubs_ = savedTypeSubs;
+    activeConstSubs_ = savedConstSubs;
+}
+
+void Sema::checkMethodBody(MethodDecl *m, const std::vector<GenericParam> *allParams,
+                           const std::vector<GenericArgVal> *allArgs) {
+    auto savedTypeSubs = activeTypeSubs_;
+    auto savedConstSubs = activeConstSubs_;
+    activeTypeSubs_.clear();
+    activeConstSubs_.clear();
+
+    scopes_.push();
+    FnContext fc;
+    fc.returnType = m->resolvedRetType;
+    fc.isVariadic = m->isVariadic;
+    fc.isMethod = true;
+    fc.ownerStruct = m->ownerStruct;
+    fc.ownerSelfType = m->ownerSelfType;
+    fc.isGenericBody = (allParams == nullptr) &&
+                       (m->isGeneric() || (m->ownerStruct && m->ownerStruct->isGeneric()));
+    fc.unifier = std::make_unique<TypeUnifier>(ctx_.types());
+    if (!m->params.empty()) fc.lastFixedParamName = m->params.back().name;
+
+    if (allParams && allArgs) {
+        for (size_t i = 0; i < allParams->size() && i < allArgs->size(); ++i) {
+            if ((*allParams)[i].isConst) {
+                activeConstSubs_[(*allParams)[i].name] = (*allArgs)[i].constArg;
+                scopes_.insertValue({BindingKind::ConstGeneric, (*allParams)[i].name,
+                                     (*allArgs)[i].constArg.type, nullptr, (*allArgs)[i].constArg.bits});
+            } else {
+                activeTypeSubs_[(*allParams)[i].name] = (*allArgs)[i].typeArg;
+                scopes_.insertType({TypeSymbolKind::GenericParam, (*allParams)[i].name, nullptr,
+                                    (*allArgs)[i].typeArg, static_cast<uint32_t>(i)});
+            }
+        }
+    } else {
+        const ImplBlock *impl = nullptr;
+        findMethod(m->ownerStruct, m->name, &impl);
+        uint32_t idx = 0;
+        if (impl) {
+            for (const auto &gp : impl->genericParams) {
+                if (gp.isConst) {
+                    scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+                } else {
+                    TypePtr gpt = ctx_.types().getGenericParamType(gp.name, idx++);
+                    scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, idx - 1});
+                }
+            }
+        }
+        for (const auto &gp : m->genericParams) {
+            if (gp.isConst) {
+                scopes_.insertValue({BindingKind::ConstGeneric, gp.name, gp.resolvedConstType, nullptr, 0});
+            } else {
+                TypePtr gpt = ctx_.types().getGenericParamType(gp.name, idx++);
+                scopes_.insertType({TypeSymbolKind::GenericParam, gp.name, nullptr, gpt, idx - 1});
+            }
+        }
+    }
+
+    scopes_.insertType({TypeSymbolKind::SelfType, "Self", m->ownerStruct, m->ownerSelfType, 0});
+
+    static ParamDecl selfValueParam; // placeholder pointer replaced cleanly per method via local storage
+    (void)selfValueParam;
+    ParamDecl *selfParam = ctx_.create<ParamDecl>();
+    selfParam->name = "self";
+    selfParam->range = m->receiverRange;
+    if (m->receiver == ReceiverKind::SelfValue) {
+        selfParam->resolvedType = m->ownerSelfType;
+        selfParam->isSelfValue = true;
+        scopes_.insertValue({BindingKind::Param, "self", m->ownerSelfType, selfParam});
+    } else if (m->receiver == ReceiverKind::SelfPtr) {
+        selfParam->resolvedType = ctx_.types().getPtrType(m->ownerSelfType, false);
+        selfParam->isSelfPtr = true;
+        scopes_.insertValue({BindingKind::Param, "self", selfParam->resolvedType, selfParam});
+    }
+
+    for (auto &p : m->params) {
+        scopes_.insertValue({BindingKind::Param, p.name, p.resolvedType, &p});
+    }
+
+    fnStack_.push_back(std::move(fc));
+    TypePtr bodyTy = checkBlock(m->body, m->resolvedRetType, false);
+    if (!bodyTy->isError() && !m->resolvedRetType->isUnit()) {
+        bool endsWithReturn = false;
+        if (m->body && !m->body->tailExpr && !m->body->stmts.empty()) {
+            if (m->body->stmts.back()->kind == StmtKind::Return) endsWithReturn = true;
+        }
+        if (!endsWithReturn && !curFn()->unifier->unifyAssignable(bodyTy, m->resolvedRetType)) {
+            diags_.error(DiagID::TypeMismatch, m->body->range,
+                         "method '" + m->name + "' expects return type '" +
+                             m->resolvedRetType->toString() + "', found '" +
+                             curFn()->unifier->resolveFinal(bodyTy)->toString() + "'");
+        }
+    }
+    finalizeCurrentFn();
+    fnStack_.pop_back();
+    scopes_.pop();
+
+    activeTypeSubs_ = savedTypeSubs;
+    activeConstSubs_ = savedConstSubs;
+}
+
+void Sema::finalizeCurrentFn() {
+    auto *fc = curFn();
+    fc->unifier->finalizeDefaults();
+
+    // Patch all typed expressions and statements to concrete final types
+    for (Expr *e : fc->typedExprs) {
+        if (e->resolvedType) {
+            e->resolvedType = fc->unifier->resolveFinal(e->resolvedType);
+        }
+        if (e->resolvedAggregateType) {
+            e->resolvedAggregateType = fc->unifier->resolveFinal(e->resolvedAggregateType);
+        }
+    }
+    for (Stmt *s : fc->typedStmts) {
+        if (s->resolvedVarType) {
+            s->resolvedVarType = fc->unifier->resolveFinal(s->resolvedVarType);
+        }
+    }
+
+    // Resolve deferred generic call instantiations after local inference finishes
+    if (!fc->isGenericBody) {
+        for (const auto &pc : fc->pendingCalls) {
+            std::vector<GenericArgVal> finalArgs;
+            bool ok = true;
+            for (size_t i = 0; i < pc.argIsConst.size(); ++i) {
+                if (pc.argIsConst[i]) {
+                    finalArgs.push_back(pc.constArgs[i]);
+                } else {
+                    TypePtr t = fc->unifier->resolveFinal(pc.argTypeVars[i]);
+                    if (!t || t->isError() || t->containsTypeVar()) {
+                        diags_.error(DiagID::CannotInferType, pc.expr->range,
+                                     "cannot infer generic type argument; specify explicitly with turbofish '::<...>'");
+                        ok = false;
+                        break;
+                    }
+                    finalArgs.push_back(GenericArgVal::fromType(t));
+                }
+            }
+            if (!ok) continue;
+            if (!pc.isMethod && pc.fnTemplate) {
+                if (FnDecl *inst = instantiateFunction(pc.fnTemplate, finalArgs, pc.expr->range)) {
+                    pc.expr->resolvedCalleeSymbol = inst->symbolName;
+                    pc.expr->resolvedFnInst = inst;
+                }
+            } else if (pc.isMethod && pc.methodTemplate) {
+                if (MethodDecl *inst = instantiateMethod(pc.methodTemplate, pc.ownerSelfType,
+                                                         pc.ownerArgs, finalArgs, pc.expr->range)) {
+                    pc.expr->resolvedCalleeSymbol = inst->symbolName;
+                    pc.expr->resolvedMethodInst = inst;
+                }
+            }
+        }
+    }
+}
+
+void Sema::patchTypesDeep(Expr *e, const TypeUnifier &u) {
+    (void)e;
+    (void)u;
+}
+
+// ---------------------------------------------------------------------------
+// Statements & Blocks
+// ---------------------------------------------------------------------------
+
+TypePtr Sema::checkBlock(Expr *blk, TypePtr expectedType, bool pushNewScope) {
+    if (!blk) return ctx_.types().unitTy();
+    if (pushNewScope) scopes_.push();
+
+    for (Stmt *s : blk->stmts) {
+        checkStmt(s);
+    }
+    TypePtr result = ctx_.types().unitTy();
+    if (blk->tailExpr) {
+        result = checkExpr(blk->tailExpr, expectedType);
+    }
+
+    if (pushNewScope) scopes_.pop();
+    blk->resolvedType = result;
+    curFn()->typedExprs.push_back(blk);
+    return result;
+}
+
+void Sema::checkStmt(Stmt *s) {
+    if (!s) return;
+    auto *fc = curFn();
+    auto &tc = ctx_.types();
+
+    switch (s->kind) {
+        case StmtKind::Empty:
+            return;
+        case StmtKind::ConstItem: {
+            ConstDecl *cd = s->constDecl;
+            cd->resolvedType = resolveTypeExpr(cd->type);
+            checkNoVoidValue(cd->resolvedType, cd->type->range, "a const type");
+            ConstEvaluator ev(tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); });
+            auto val = ev.eval(cd->valueExpr, cd->resolvedType);
+            if (val) {
+                cd->evaluated = true;
+                cd->resolvedIntVal = val->intBits;
+                cd->resolvedFloatVal = val->floatVal;
+                cd->resolvedBoolVal = val->boolVal;
+            }
+            scopes_.insertValue({BindingKind::Const, cd->name, cd->resolvedType, cd});
+            return;
+        }
+        case StmtKind::Let: {
+            TypePtr annTy = s->varType ? resolveTypeExpr(s->varType) : nullptr;
+            if (annTy) checkNoVoidValue(annTy, s->varType->range, "a variable type");
+
+            if (!s->initExpr) {
+                if (!annTy) {
+                    diags_.error(DiagID::UninitializedLetWithoutType, s->range,
+                                 "uninitialized 'let' binding '" + s->varName + "' requires an explicit type annotation");
+                    s->resolvedVarType = tc.errorTy();
+                } else {
+                    s->resolvedVarType = annTy;
+                    s->isUninitialized = true;
+                }
+            } else {
+                TypePtr initTy = checkExpr(s->initExpr, annTy);
+                if (annTy) {
+                    if (!fc->unifier->unifyAssignable(initTy, annTy)) {
+                        diags_.error(DiagID::TypeMismatch, s->initExpr->range,
+                                     "expected '" + annTy->toString() + "', found '" +
+                                         fc->unifier->resolveFinal(initTy)->toString() + "'");
+                    } else if (initTy->isPtr() && annTy->isPtr() && !initTy->isConstPtr && annTy->isConstPtr) {
+                        s->initExpr->resolvedHasImplicitConstConv = true;
+                    }
+                    s->resolvedVarType = annTy;
+                } else {
+                    s->resolvedVarType = fc->unifier->resolve(initTy);
+                    if (s->resolvedVarType->isTypeVar() && s->resolvedVarType->typeVarKind == TypeVarKind::Ptr) {
+                        diags_.error(DiagID::CannotInferType, s->range,
+                                     "cannot infer pointer type for 'null'; use 'null::<T>()' or add a type annotation");
+                        s->resolvedVarType = tc.errorTy();
+                    }
+                }
+            }
+            fc->typedStmts.push_back(s);
+            if (!s->isWildcard) {
+                scopes_.insertValue({BindingKind::Local, s->varName, s->resolvedVarType, s, 0, s});
+                fc->localLets.push_back(s);
+            }
+            return;
+        }
+        case StmtKind::Return: {
+            if (!s->expr) {
+                if (!fc->returnType->isUnit() && !fc->returnType->isError()) {
+                    diags_.error(DiagID::MissingReturnValue, s->range,
+                                 "missing return value; expected '" + fc->returnType->toString() + "'");
+                }
+            } else {
+                TypePtr rt = checkExpr(s->expr, fc->returnType);
+                if (!fc->unifier->unifyAssignable(rt, fc->returnType)) {
+                    diags_.error(DiagID::TypeMismatch, s->expr->range,
+                                 "return type mismatch: expected '" + fc->returnType->toString() +
+                                     "', found '" + fc->unifier->resolveFinal(rt)->toString() + "'");
+                } else if (rt->isPtr() && fc->returnType->isPtr() && !rt->isConstPtr && fc->returnType->isConstPtr) {
+                    s->expr->resolvedHasImplicitConstConv = true;
+                }
+            }
+            return;
+        }
+        case StmtKind::Break: {
+            if (fc->loopDepth <= 0) {
+                diags_.error(DiagID::BreakOutsideLoop, s->range, "'break' outside of a loop");
+                return;
+            }
+            if (s->expr) {
+                TypePtr bt = fc->loopBreakTypes.back();
+                TypePtr et = checkExpr(s->expr, bt);
+                if (!fc->unifier->unifyAssignable(et, bt)) {
+                    diags_.error(DiagID::TypeMismatch, s->expr->range,
+                                 "mismatched 'break' value type: expected '" +
+                                     fc->unifier->resolveFinal(bt)->toString() + "', found '" +
+                                     fc->unifier->resolveFinal(et)->toString() + "'");
+                }
+            }
+            return;
+        }
+        case StmtKind::Continue:
+            if (fc->loopDepth <= 0) {
+                diags_.error(DiagID::ContinueOutsideLoop, s->range, "'continue' outside of a loop");
+            }
+            return;
+        case StmtKind::Expr:
+            checkExpr(s->expr, nullptr);
+            return;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+TypePtr Sema::checkExpr(Expr *e, TypePtr expectedType) {
+    if (!e) return ctx_.types().errorTy();
+    auto *fc = curFn();
+    auto &tc = ctx_.types();
+    TypePtr result = tc.errorTy();
+
+    switch (e->kind) {
+        case ExprKind::IntLit: {
+            if (!e->numSuffix.empty()) {
+                result = tc.lookupPrimitive(e->numSuffix);
+                if (!result || !result->isInt()) result = tc.i32Ty();
+            } else {
+                result = tc.freshTypeVar(TypeVarKind::Int);
+                if (expectedType) {
+                    TypePtr exp = fc->unifier->resolve(expectedType);
+                    if (exp && (exp->isInt() || (exp->isTypeVar() && exp->typeVarKind == TypeVarKind::Int))) {
+                        fc->unifier->unify(result, exp);
+                    }
+                }
+            }
+            break;
+        }
+        case ExprKind::FloatLit: {
+            if (!e->numSuffix.empty()) {
+                result = tc.lookupPrimitive(e->numSuffix);
+                if (!result || !result->isFloat()) result = tc.f64Ty();
+            } else {
+                result = tc.freshTypeVar(TypeVarKind::Float);
+                if (expectedType) {
+                    TypePtr exp = fc->unifier->resolve(expectedType);
+                    if (exp && (exp->isFloat() || (exp->isTypeVar() && exp->typeVarKind == TypeVarKind::Float))) {
+                        fc->unifier->unify(result, exp);
+                    }
+                }
+            }
+            break;
+        }
+        case ExprKind::BoolLit:
+            result = tc.boolTy();
+            break;
+        case ExprKind::ByteLit:
+            result = tc.u8Ty();
+            break;
+        case ExprKind::CStringLit:
+            result = tc.getPtrType(tc.u8Ty(), true); // const *u8
+            break;
+        case ExprKind::Null: {
+            if (!e->genericArgs.empty()) {
+                if (e->genericArgs.size() != 1 || e->genericArgs[0].isConst || !e->genericArgs[0].typeArg) {
+                    diags_.error(DiagID::InvalidGenericArity, e->range, "null::<T>() requires exactly one type argument");
+                    result = tc.errorTy();
+                } else {
+                    TypePtr t = resolveTypeExpr(e->genericArgs[0].typeArg);
+                    result = tc.getPtrType(t, false);
+                }
+            } else {
+                TypePtr pvar = tc.freshTypeVar(TypeVarKind::Ptr);
+                if (expectedType) {
+                    TypePtr exp = fc->unifier->resolve(expectedType);
+                    if (exp && exp->isPtr()) {
+                        fc->unifier->unify(pvar, exp);
+                        result = exp;
+                    } else {
+                        result = pvar;
+                    }
+                } else {
+                    result = pvar;
+                }
+            }
+            break;
+        }
+        case ExprKind::Paren:
+            result = checkExpr(e->lhs, expectedType);
+            e->isLValue = e->lhs->isLValue;
+            e->isConstLValue = e->lhs->isConstLValue;
+            break;
+        case ExprKind::Path: result = checkPathExpr(e, expectedType); break;
+        case ExprKind::Unary: result = checkUnaryExpr(e, expectedType); break;
+        case ExprKind::Binary: result = checkBinaryExpr(e, expectedType); break;
+        case ExprKind::Cast: result = checkCastExpr(e); break;
+        case ExprKind::Call: result = checkCallExpr(e, expectedType); break;
+        case ExprKind::Member: result = checkMemberExpr(e); break;
+        case ExprKind::MethodCall: result = checkMethodCallExpr(e, expectedType); break;
+        case ExprKind::Index: result = checkIndexExpr(e); break;
+        case ExprKind::StructInit: result = checkStructInitExpr(e, expectedType); break;
+        case ExprKind::ArrayInit: result = checkArrayInitExpr(e, expectedType); break;
+        case ExprKind::ArrayRepeat: result = checkArrayRepeatExpr(e, expectedType); break;
+        case ExprKind::SizeOf:
+        case ExprKind::AlignOf: result = checkSizeOrAlignOfExpr(e); break;
+        case ExprKind::OffsetOf: result = checkOffsetOfExpr(e); break;
+        case ExprKind::VaStart:
+        case ExprKind::VaArg:
+        case ExprKind::VaCopy:
+        case ExprKind::VaEnd: result = checkVaIntrinsicExpr(e); break;
+        case ExprKind::Block: result = checkBlock(e, expectedType, true); break;
+        case ExprKind::If: result = checkIfExpr(e, expectedType); break;
+        case ExprKind::While: result = checkWhileExpr(e); break;
+        case ExprKind::Loop: result = checkLoopExpr(e); break;
+        case ExprKind::Match: result = checkMatchExpr(e, expectedType); break;
+    }
+
+    e->resolvedType = result;
+    fc->typedExprs.push_back(e);
+    return result;
+}
+
+TypePtr Sema::checkPathExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    (void)expectedType;
+
+    if (e->path.size() == 1) {
+        const std::string &name = e->path[0].name;
+        ValueSymbol *sym = scopes_.lookupValue(name);
+        if (!sym) {
+            diags_.error(DiagID::UndefinedSymbol, e->range, "use of undeclared identifier '" + name + "'");
+            return tc.errorTy();
+        }
+        e->bindingKind = sym->kind;
+        e->resolvedDecl = sym->decl;
+        if (sym->letStmt) sym->letStmt->used = true;
+
+        if (sym->kind == BindingKind::Local || sym->kind == BindingKind::Param) {
+            e->isLValue = true;
+            e->isConstLValue = false;
+            return sym->type ? sym->type : tc.errorTy();
+        }
+        if (sym->kind == BindingKind::Static) {
+            e->isLValue = true;
+            e->isConstLValue = false;
+            return sym->type ? sym->type : tc.errorTy();
+        }
+        if (sym->kind == BindingKind::Const) {
+            return sym->type ? sym->type : tc.errorTy();
+        }
+        if (sym->kind == BindingKind::ConstGeneric) {
+            e->resolvedConstGenericVal = sym->constGenericVal;
+            return sym->type ? sym->type : tc.usizeTy();
+        }
+        if (sym->kind == BindingKind::Function) {
+            auto *fn = static_cast<const FnDecl *>(sym->decl);
+            if (fn->isGeneric()) {
+                if (!e->path[0].genericArgs.empty()) {
+                    std::vector<GenericArgVal> gargs;
+                    if (!resolveGenericArgsForParams(fn->genericParams, e->path[0].genericArgs, gargs, e->range)) {
+                        return tc.errorTy();
+                    }
+                    bool hasGenericParam = false;
+                    for (const auto &ga : gargs) {
+                        if (ga.isType && ga.typeArg && ga.typeArg->containsGenericOrUnresolved()) {
+                            hasGenericParam = true;
+                        }
+                    }
+                    if (!fc->isGenericBody && !hasGenericParam) {
+                        if (FnDecl *inst = instantiateFunction(fn, gargs, e->range)) {
+                            e->resolvedCalleeSymbol = inst->symbolName;
+                            e->resolvedFnInst = inst;
+                        }
+                    }
+                    return substituteType(fn->resolvedFnType, fn->genericParams, gargs);
+                }
+                return fn->resolvedFnType; // call site will infer or report error
+            }
+            e->resolvedCalleeSymbol = fn->symbolName;
+            return fn->resolvedFnType;
+        }
+    }
+
+    if (e->path.size() == 2) {
+        const std::string &typeName = e->path[0].name;
+        const std::string &member = e->path[1].name;
+
+        // Enum::Variant
+        if (auto it = enums_.find(typeName); it != enums_.end()) {
+            const EnumDecl *ed = it->second;
+            for (uint32_t i = 0; i < ed->variants.size(); ++i) {
+                if (ed->variants[i].name == member) {
+                    e->bindingKind = BindingKind::EnumVariant;
+                    e->resolvedDecl = ed;
+                    e->resolvedIndex = i;
+                    return tc.getEnumType(ed);
+                }
+            }
+            diags_.error(DiagID::MemberNotFound, e->path[1].range,
+                         "enum '" + typeName + "' has no variant '" + member + "'");
+            return tc.errorTy();
+        }
+
+        // Struct::<Args>::assoc_fn
+        StructDecl *sd = nullptr;
+        TypePtr selfTy = nullptr;
+        std::vector<GenericArgVal> ownerArgs;
+        if (typeName == "Self" && fc->ownerStruct) {
+            sd = const_cast<StructDecl *>(fc->ownerStruct);
+            selfTy = fc->ownerSelfType;
+            ownerArgs = selfTy->genericArgs;
+        } else if (auto it = structs_.find(typeName); it != structs_.end()) {
+            sd = it->second;
+            if (sd->isGeneric()) {
+                if (!resolveGenericArgsForParams(sd->genericParams, e->path[0].genericArgs, ownerArgs, e->range)) {
+                    return tc.errorTy();
+                }
+                selfTy = tc.getStructType(sd, ownerArgs);
+                if (!selfTy->containsGenericOrUnresolved() && !selfTy->containsTypeVar()) {
+                    mono_.recordAggregate(selfTy);
+                }
+            } else {
+                selfTy = tc.getStructType(sd);
+            }
+        }
+        if (sd) {
+            const ImplBlock *impl = nullptr;
+            const MethodDecl *m = findMethod(sd, member, &impl);
+            if (!m) {
+                diags_.error(DiagID::MemberNotFound, e->path[1].range,
+                             "no associated function '" + member + "' found on struct '" + sd->name + "'");
+                return tc.errorTy();
+            }
+            e->bindingKind = BindingKind::Method;
+            e->resolvedDecl = m;
+            e->resolvedAggregateType = selfTy;
+
+            std::vector<GenericParam> allParams;
+            std::vector<GenericArgVal> allArgs;
+            if (impl) allParams = impl->genericParams;
+            allArgs = ownerArgs;
+
+            std::vector<GenericArgVal> methodArgs;
+            if (m->isGeneric() && !e->path[1].genericArgs.empty()) {
+                if (!resolveGenericArgsForParams(m->genericParams, e->path[1].genericArgs, methodArgs, e->range)) {
+                    return tc.errorTy();
+                }
+            }
+            for (const auto &gp : m->genericParams) allParams.push_back(gp);
+            for (const auto &ma : methodArgs) allArgs.push_back(ma);
+
+            bool needsInst = sd->isGeneric() || (impl && !impl->genericParams.empty()) || m->isGeneric();
+            bool hasUnresolved = selfTy->containsGenericOrUnresolved();
+            for (const auto &ma : methodArgs) {
+                if (ma.isType && ma.typeArg && ma.typeArg->containsGenericOrUnresolved()) hasUnresolved = true;
+            }
+            if (needsInst && !fc->isGenericBody && !hasUnresolved && (!m->isGeneric() || !methodArgs.empty())) {
+                if (MethodDecl *inst = instantiateMethod(m, selfTy, ownerArgs, methodArgs, e->range)) {
+                    e->resolvedCalleeSymbol = inst->symbolName;
+                    e->resolvedMethodInst = inst;
+                }
+            } else if (!needsInst) {
+                e->resolvedCalleeSymbol = m->symbolName;
+            }
+            return substituteType(m->resolvedFnType, allParams, allArgs);
+        }
+    }
+
+    diags_.error(DiagID::UndefinedSymbol, e->range,
+                 "cannot resolve path '" + pathToString(e->path) + "'");
+    return tc.errorTy();
+}
+
+TypePtr Sema::checkUnaryExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+
+    switch (e->op) {
+        case TokenKind::Minus: {
+            TypePtr sub = checkExpr(e->lhs, expectedType);
+            sub = fc->unifier->resolve(sub);
+            if (sub->isError()) return tc.errorTy();
+            if (sub->isGenericParam()) {
+                diags_.error(DiagID::GenericOpUnsupported, e->range,
+                             "cannot apply unary '-' to unconstrained generic type '" + sub->toString() +
+                                 "'; Krust does not support traits or behavioral inference");
+                return tc.errorTy();
+            }
+            if (isIntOrIntVar(sub, *fc->unifier) || isFloatOrFloatVar(sub, *fc->unifier)) {
+                return sub;
+            }
+            diags_.error(DiagID::InvalidUnaryOp, e->range,
+                         "cannot apply unary '-' to type '" + sub->toString() + "'");
+            return tc.errorTy();
+        }
+        case TokenKind::Bang: {
+            TypePtr sub = checkExpr(e->lhs, expectedType);
+            sub = fc->unifier->resolve(sub);
+            if (sub->isError()) return tc.errorTy();
+            if (sub->isBool() || isIntOrIntVar(sub, *fc->unifier)) return sub;
+            diags_.error(DiagID::InvalidUnaryOp, e->range,
+                         "cannot apply '!' to type '" + sub->toString() + "'");
+            return tc.errorTy();
+        }
+        case TokenKind::Star: {
+            TypePtr sub = checkExpr(e->lhs, nullptr);
+            sub = fc->unifier->resolve(sub);
+            if (sub->isError()) return tc.errorTy();
+            if (!sub->isPtr()) {
+                diags_.error(DiagID::CannotDerefNonPtr, e->range,
+                             "cannot dereference non-pointer type '" + sub->toString() + "'");
+                return tc.errorTy();
+            }
+            if (sub->pointee->isVoid()) {
+                diags_.error(DiagID::VoidValueDisallowed, e->range,
+                             "cannot dereference opaque '*void' pointer; cast to a concrete pointer first");
+                return tc.errorTy();
+            }
+            e->isLValue = true;
+            e->isConstLValue = sub->isConstPtr;
+            return sub->pointee;
+        }
+        case TokenKind::Amp: {
+            TypePtr sub = checkExpr(e->lhs, nullptr);
+            if (sub->isError()) return tc.errorTy();
+            if (!e->lhs->isLValue) {
+                diags_.error(DiagID::InvalidAddressOf, e->range,
+                             "cannot take address of a temporary or non-lvalue expression");
+                return tc.errorTy();
+            }
+            return tc.getPtrType(sub, e->lhs->isConstLValue);
+        }
+        default:
+            return tc.errorTy();
+    }
+}
+
+TypePtr Sema::checkBinaryExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    (void)expectedType;
+
+    // Assignment and compound assignment
+    if (isAssignOp(e->op)) {
+        TypePtr lt = checkExpr(e->lhs, nullptr);
+        if (!e->lhs->isLValue) {
+            diags_.error(DiagID::NotAssignable, e->lhs->range, "left-hand side of assignment is not assignable");
+            return tc.errorTy();
+        }
+        if (e->lhs->isConstLValue) {
+            diags_.error(DiagID::CannotModifyConstPtr, e->lhs->range,
+                         "cannot assign through a 'const *' pointer");
+            return tc.errorTy();
+        }
+        TypePtr rt = checkExpr(e->rhs, lt);
+        if (isCompoundAssign(e->op)) {
+            TokenKind base = compoundBaseOp(e->op);
+            TypePtr ltR = fc->unifier->resolve(lt);
+            TypePtr rtR = fc->unifier->resolve(rt);
+            if (!ltR->isError() && !rtR->isError()) {
+                if (ltR->isGenericParam() || rtR->isGenericParam()) {
+                    diags_.error(DiagID::GenericOpUnsupported, e->range,
+                                 "cannot apply operator '" + std::string(tokenKindName(base)) +
+                                     "' to unconstrained generic type");
+                } else if (!fc->unifier->unify(ltR, rtR)) {
+                    diags_.error(DiagID::TypeMismatch, e->range,
+                                 "mismatched types in compound assignment: '" + ltR->toString() +
+                                     "' and '" + rtR->toString() + "'");
+                }
+            }
+        } else {
+            if (!fc->unifier->unifyAssignable(rt, lt)) {
+                diags_.error(DiagID::TypeMismatch, e->range,
+                             "cannot assign value of type '" + fc->unifier->resolveFinal(rt)->toString() +
+                                 "' to '" + fc->unifier->resolveFinal(lt)->toString() + "'");
+            } else if (rt->isPtr() && lt->isPtr() && !rt->isConstPtr && lt->isConstPtr) {
+                e->rhs->resolvedHasImplicitConstConv = true;
+            }
+        }
+        return tc.unitTy();
+    }
+
+    // Logical short-circuit operators
+    if (e->op == TokenKind::AmpAmp || e->op == TokenKind::PipePipe) {
+        TypePtr lt = checkExpr(e->lhs, tc.boolTy());
+        TypePtr rt = checkExpr(e->rhs, tc.boolTy());
+        if (!fc->unifier->unify(lt, tc.boolTy())) {
+            diags_.error(DiagID::TypeMismatch, e->lhs->range, "logical operator operand must be 'bool'");
+        }
+        if (!fc->unifier->unify(rt, tc.boolTy())) {
+            diags_.error(DiagID::TypeMismatch, e->rhs->range, "logical operator operand must be 'bool'");
+        }
+        return tc.boolTy();
+    }
+
+    TypePtr lt = checkExpr(e->lhs, nullptr);
+    TypePtr rt = checkExpr(e->rhs, lt);
+    lt = fc->unifier->resolve(lt);
+    rt = fc->unifier->resolve(rt);
+    if (lt->isError() || rt->isError()) return tc.errorTy();
+
+    // Disallow behavioral ops on unconstrained generic parameters
+    if (lt->isGenericParam() || rt->isGenericParam()) {
+        diags_.error(DiagID::GenericOpUnsupported, e->range,
+                     "cannot apply operator '" + std::string(tokenKindName(e->op)) +
+                         "' to unconstrained generic type; Krust has no traits or behavioral inference");
+        return tc.errorTy();
+    }
+
+    // Shift operators allow differing integer widths (e.g. x << 1u8 or x << 4)
+    if (e->op == TokenKind::Shl || e->op == TokenKind::Shr) {
+        if (!isIntOrIntVar(lt, *fc->unifier) || !isIntOrIntVar(rt, *fc->unifier)) {
+            diags_.error(DiagID::InvalidBinaryOp, e->range,
+                         "shift operators require integer operands, got '" +
+                             lt->toString() + "' and '" + rt->toString() + "'");
+            return tc.errorTy();
+        }
+        return lt;
+    }
+
+    // Pointer equality comparisons (*T == *T, *T == const *T, etc.)
+    if ((e->op == TokenKind::EqEq || e->op == TokenKind::BangEq) && lt->isPtr() && rt->isPtr()) {
+        if (!fc->unifier->unifyAssignable(lt, rt) && !fc->unifier->unifyAssignable(rt, lt)) {
+            diags_.error(DiagID::TypeMismatch, e->range,
+                         "cannot compare incompatible pointer types '" + lt->toString() +
+                             "' and '" + rt->toString() + "'");
+        }
+        return tc.boolTy();
+    }
+
+    if (!fc->unifier->unify(lt, rt)) {
+        diags_.error(DiagID::TypeMismatch, e->range,
+                     "mismatched operand types for '" + std::string(tokenKindName(e->op)) + "': '" +
+                         fc->unifier->resolveFinal(lt)->toString() + "' and '" +
+                         fc->unifier->resolveFinal(rt)->toString() + "'");
+        return isComparisonOp(e->op) ? tc.boolTy() : tc.errorTy();
+    }
+    TypePtr unified = fc->unifier->resolve(lt);
+
+    if (isComparisonOp(e->op)) {
+        if (e->op == TokenKind::EqEq || e->op == TokenKind::BangEq) {
+            if (isIntOrIntVar(unified, *fc->unifier) || isFloatOrFloatVar(unified, *fc->unifier) ||
+                unified->isBool() || unified->isEnum() || unified->isPtr()) {
+                return tc.boolTy();
+            }
+        } else {
+            if (isIntOrIntVar(unified, *fc->unifier) || isFloatOrFloatVar(unified, *fc->unifier) ||
+                unified->isPtr()) {
+                return tc.boolTy();
+            }
+        }
+        diags_.error(DiagID::InvalidBinaryOp, e->range,
+                     "operator '" + std::string(tokenKindName(e->op)) + "' cannot be applied to '" +
+                         unified->toString() + "'");
+        return tc.boolTy();
+    }
+
+    // Arithmetic / bitwise
+    if (e->op == TokenKind::Plus || e->op == TokenKind::Minus ||
+        e->op == TokenKind::Star || e->op == TokenKind::Slash || e->op == TokenKind::Percent) {
+        if (isIntOrIntVar(unified, *fc->unifier) || isFloatOrFloatVar(unified, *fc->unifier)) {
+            return unified;
+        }
+    } else if (e->op == TokenKind::Amp || e->op == TokenKind::Pipe || e->op == TokenKind::Caret) {
+        if (isIntOrIntVar(unified, *fc->unifier) || unified->isBool()) {
+            return unified;
+        }
+    }
+
+    diags_.error(DiagID::InvalidBinaryOp, e->range,
+                 "operator '" + std::string(tokenKindName(e->op)) + "' cannot be applied to '" +
+                     unified->toString() + "'");
+    return tc.errorTy();
+}
+
+bool Sema::isExplicitCastValid(TypePtr from, TypePtr to) const {
+    if (!from || !to) return false;
+    if (from->isError() || to->isError()) return true;
+    if (TypeContext::equals(from, to)) return true;
+    if (from->isGenericParam() || to->isGenericParam()) {
+        // Allow pointer <-> pointer casts inside generic templates (e.g. `base as *u8`, `bytes as *T`)
+        if (from->isPtr() && to->isPtr()) return true;
+        return false;
+    }
+    if (from->isNumeric() && to->isNumeric()) return true;
+    if (from->isPtr() && to->isPtr()) return true; // includes discarding const
+    if (from->isPtr() && to->isInt()) return true;
+    if (from->isInt() && to->isPtr()) return true;
+    if (from->isFnPtr() && to->isPtr()) return true;
+    if (from->isPtr() && to->isFnPtr()) return true;
+    if (from->isFnPtr() && to->isInt()) return true;
+    if (from->isInt() && to->isFnPtr()) return true;
+    if (from->isEnum() && to->isInt()) return true;
+    if (from->isInt() && to->isEnum()) return true;
+    if (from->isBool() && to->isInt()) return true;
+    return false;
+}
+
+TypePtr Sema::checkCastExpr(Expr *e) {
+    auto *fc = curFn();
+    TypePtr target = resolveTypeExpr(e->castType);
+    TypePtr src = checkExpr(e->lhs, nullptr);
+    TypePtr srcR = fc->unifier->resolveFinal(src);
+    if (!srcR->isError() && !target->isError()) {
+        // If src is an unresolved ?Int / ?Float cast explicitly (e.g. `0 as u64`), allow!
+        if (src->isTypeVar() && (src->typeVarKind == TypeVarKind::Int || src->typeVarKind == TypeVarKind::Float)) {
+            if (target->isNumeric() || target->isPtr() || target->isEnum()) {
+                return target;
+            }
+        }
+        if (!isExplicitCastValid(srcR, target)) {
+            diags_.error(DiagID::InvalidCast, e->range,
+                         "invalid cast from '" + srcR->toString() + "' to '" + target->toString() + "'");
+            return ctx_.types().errorTy();
+        }
+    }
+    return target;
+}
+
+TypePtr Sema::checkCallExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+
+    // Special handling for generic function calls with potential type inference
+    if (e->callee && e->callee->kind == ExprKind::Path && e->callee->path.size() == 1) {
+        ValueSymbol *sym = scopes_.lookupValue(e->callee->path[0].name);
+        if (sym && sym->kind == BindingKind::Function) {
+            const FnDecl *fn = static_cast<const FnDecl *>(sym->decl);
+            if (fn->isGeneric()) {
+                auto &explicitGArgs = e->callee->path[0].genericArgs;
+                std::vector<TypePtr> argTVars;
+                std::vector<bool> argIsConst;
+                std::vector<GenericArgVal> constVals;
+                std::vector<GenericArgVal> explicitVals;
+
+                if (!explicitGArgs.empty()) {
+                    if (!resolveGenericArgsForParams(fn->genericParams, explicitGArgs, explicitVals, e->range)) {
+                        return tc.errorTy();
+                    }
+                    for (size_t i = 0; i < fn->genericParams.size(); ++i) {
+                        argIsConst.push_back(fn->genericParams[i].isConst);
+                        if (fn->genericParams[i].isConst) {
+                            argTVars.push_back(nullptr);
+                            constVals.push_back(explicitVals[i]);
+                        } else {
+                            argTVars.push_back(explicitVals[i].typeArg);
+                            constVals.push_back({});
+                        }
+                    }
+                } else {
+                    for (size_t i = 0; i < fn->genericParams.size(); ++i) {
+                        if (fn->genericParams[i].isConst) {
+                            diags_.error(DiagID::InvalidGenericArg, e->range,
+                                         "const generic parameter '" + fn->genericParams[i].name +
+                                             "' cannot be inferred; specify with turbofish '::<...>'");
+                            return tc.errorTy();
+                        }
+                        argIsConst.push_back(false);
+                        argTVars.push_back(tc.freshTypeVar(TypeVarKind::Any));
+                        constVals.push_back({});
+                    }
+                }
+
+                // Check argument count
+                if (e->args.size() != fn->params.size()) {
+                    diags_.error(DiagID::WrongCallArity, e->range,
+                                 "function '" + fn->name + "' expects " + std::to_string(fn->params.size()) +
+                                     " argument(s), got " + std::to_string(e->args.size()));
+                    return tc.errorTy();
+                }
+
+                auto substWithTVars = [&](TypePtr ty) -> TypePtr {
+                    // Replace GenericParam(i) with argTVars[i]
+                    std::function<TypePtr(TypePtr)> go = [&](TypePtr t) -> TypePtr {
+                        if (!t) return t;
+                        if (t->kind == TypeKind::GenericParam && t->genericParamIndex < argTVars.size() &&
+                            !argIsConst[t->genericParamIndex]) {
+                            return argTVars[t->genericParamIndex];
+                        }
+                        if (t->kind == TypeKind::Ptr) return tc.getPtrType(go(t->pointee), t->isConstPtr);
+                        if (t->kind == TypeKind::Array) return tc.getArrayType(go(t->elemType), t->arrayLen);
+                        return t;
+                    };
+                    return go(ty);
+                };
+
+                for (size_t i = 0; i < e->args.size(); ++i) {
+                    TypePtr pty = substWithTVars(fn->params[i].resolvedType);
+                    TypePtr aty = checkExpr(e->args[i], pty);
+                    if (!fc->unifier->unifyAssignable(aty, pty)) {
+                        diags_.error(DiagID::TypeMismatch, e->args[i]->range,
+                                     "argument " + std::to_string(i + 1) + " of '" + fn->name + "': expected '" +
+                                         fc->unifier->resolveFinal(pty)->toString() + "', found '" +
+                                         fc->unifier->resolveFinal(aty)->toString() + "'");
+                    } else if (aty->isPtr() && pty->isPtr() && !aty->isConstPtr && pty->isConstPtr) {
+                        e->args[i]->resolvedHasImplicitConstConv = true;
+                    }
+                }
+
+                TypePtr retTy = substWithTVars(fn->resolvedRetType);
+                if (expectedType) {
+                    fc->unifier->unifyAssignable(retTy, expectedType);
+                }
+
+                // Queue deferred monomorphization if concrete; check explicit inference succeeded
+                if (explicitGArgs.empty()) {
+                    for (size_t i = 0; i < fn->genericParams.size(); ++i) {
+                        if (fc->unifier->hasUnresolvedVar(argTVars[i])) {
+                            diags_.error(DiagID::BehavioralInferenceDisallowed, e->range,
+                                         "cannot infer type parameter '" + fn->genericParams[i].name +
+                                             "' of '" + fn->name +
+                                             "' from arguments or return anchor; specify with turbofish '::<...>'");
+                            return tc.errorTy();
+                        }
+                    }
+                }
+
+                e->callee->resolvedType = fn->resolvedFnType;
+                e->callee->bindingKind = BindingKind::Function;
+                e->callee->resolvedDecl = fn;
+                fc->typedExprs.push_back(e->callee);
+
+                // Defer final instantiation until finalizeCurrentFn resolves ?Int -> i32, etc.
+                PendingGenericCall pc;
+                pc.expr = e->callee;
+                pc.isMethod = false;
+                pc.fnTemplate = fn;
+                pc.argTypeVars = argTVars;
+                pc.argIsConst = argIsConst;
+                pc.constArgs = constVals;
+                fc->pendingCalls.push_back(std::move(pc));
+                return retTy;
+            }
+        }
+    }
+
+    TypePtr calleeTy = checkExpr(e->callee, nullptr);
+    calleeTy = fc->unifier->resolve(calleeTy);
+    if (calleeTy->isError()) return tc.errorTy();
+    if (!calleeTy->isFnPtr()) {
+        diags_.error(DiagID::NotCallable, e->callee->range,
+                     "expression of type '" + calleeTy->toString() + "' is not callable");
+        return tc.errorTy();
+    }
+
+    size_t fixedCount = calleeTy->paramTypes.size();
+    if (calleeTy->isVariadic) {
+        if (e->args.size() < fixedCount) {
+            diags_.error(DiagID::WrongCallArity, e->range,
+                         "expected at least " + std::to_string(fixedCount) + " argument(s), got " +
+                             std::to_string(e->args.size()));
+        }
+        e->resolvedIsVariadicCall = true;
+        e->resolvedFixedParamCount = static_cast<uint32_t>(fixedCount);
+    } else if (e->args.size() != fixedCount) {
+        diags_.error(DiagID::WrongCallArity, e->range,
+                     "expected " + std::to_string(fixedCount) + " argument(s), got " +
+                         std::to_string(e->args.size()));
+    }
+
+    for (size_t i = 0; i < e->args.size(); ++i) {
+        TypePtr expected = (i < fixedCount) ? calleeTy->paramTypes[i] : nullptr;
+        TypePtr aty = checkExpr(e->args[i], expected);
+        if (expected) {
+            if (!fc->unifier->unifyAssignable(aty, expected)) {
+                diags_.error(DiagID::TypeMismatch, e->args[i]->range,
+                             "argument " + std::to_string(i + 1) + ": expected '" +
+                                 expected->toString() + "', found '" +
+                                 fc->unifier->resolveFinal(aty)->toString() + "'");
+            } else if (aty->isPtr() && expected->isPtr() && !aty->isConstPtr && expected->isConstPtr) {
+                e->args[i]->resolvedHasImplicitConstConv = true;
+            }
+        }
+    }
+    return calleeTy->returnType ? calleeTy->returnType : tc.unitTy();
+}
+
+TypePtr Sema::lookupFieldType(TypePtr aggTy, const std::string &name, uint32_t &outIdx, bool &found) const {
+    found = false;
+    outIdx = 0;
+    if (!aggTy || !aggTy->isAggregate()) return nullptr;
+    const auto &fields = aggTy->isStruct() ? aggTy->structDecl->fields : aggTy->unionDecl->fields;
+    const auto &params = aggTy->isStruct() ? aggTy->structDecl->genericParams : aggTy->unionDecl->genericParams;
+    for (uint32_t i = 0; i < fields.size(); ++i) {
+        if (fields[i].name == name) {
+            found = true;
+            outIdx = i;
+            TypePtr fty = fields[i].resolvedType;
+            if (!params.empty() && !aggTy->genericArgs.empty()) {
+                return const_cast<Sema *>(this)->substituteType(fty, params, aggTy->genericArgs);
+            }
+            return fty;
+        }
+    }
+    return nullptr;
+}
+
+TypePtr Sema::checkMemberExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr baseTy = checkExpr(e->lhs, nullptr);
+    baseTy = fc->unifier->resolve(baseTy);
+    if (baseTy->isError()) return tc.errorTy();
+
+    if (baseTy->isGenericParam()) {
+        diags_.error(DiagID::GenericOpUnsupported, e->range,
+                     "cannot access field '" + e->memberName + "' on unconstrained generic type '" +
+                         baseTy->toString() + "'");
+        return tc.errorTy();
+    }
+
+    TypePtr aggTy = baseTy;
+    bool isConst = e->lhs->isConstLValue;
+
+    if (e->isArrow) {
+        if (!baseTy->isPtr()) {
+            diags_.error(DiagID::UseDotForValue, e->range,
+                         "use '.' instead of '->' to access field '" + e->memberName + "' on non-pointer value",
+                         {{e->memberRange, "." + e->memberName}});
+            return tc.errorTy();
+        }
+        aggTy = baseTy->pointee;
+        isConst = baseTy->isConstPtr;
+    } else {
+        if (baseTy->isPtr()) {
+            diags_.error(DiagID::UseArrowForPointer, e->range,
+                         "use '->' instead of '.' to access field '" + e->memberName + "' through pointer",
+                         {{e->memberRange, "->" + e->memberName}});
+            return tc.errorTy();
+        }
+    }
+
+    if (!aggTy->isAggregate()) {
+        diags_.error(DiagID::NotAStructOrUnion, e->range,
+                     "type '" + aggTy->toString() + "' has no fields");
+        return tc.errorTy();
+    }
+
+    uint32_t fidx = 0;
+    bool found = false;
+    TypePtr fty = lookupFieldType(aggTy, e->memberName, fidx, found);
+    if (!found) {
+        diags_.error(DiagID::MemberNotFound, e->memberRange,
+                     "no field '" + e->memberName + "' on type '" + aggTy->toString() + "'");
+        return tc.errorTy();
+    }
+
+    e->resolvedIndex = fidx;
+    e->resolvedAggregateType = aggTy;
+    e->isLValue = e->isArrow || e->lhs->isLValue;
+    e->isConstLValue = isConst;
+    return fty;
+}
+
+TypePtr Sema::checkMethodCallExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    (void)expectedType;
+
+    TypePtr baseTy = checkExpr(e->lhs, nullptr);
+    baseTy = fc->unifier->resolve(baseTy);
+    if (baseTy->isError()) return tc.errorTy();
+
+    // Built-in pointer method `.offset(n: isize)` (explicitly used in design demo!)
+    if (!e->isArrow && baseTy->isPtr() && e->memberName == "offset") {
+        if (baseTy->pointee->isVoid()) {
+            diags_.error(DiagID::CannotOffsetVoidPtr, e->range,
+                         "cannot call '.offset(...)' on opaque '*void' pointer; cast to '*u8' or a typed pointer first");
+            return tc.errorTy();
+        }
+        if (e->args.size() != 1) {
+            diags_.error(DiagID::WrongCallArity, e->range,
+                         "pointer '.offset(count)' expects exactly 1 argument");
+            return tc.errorTy();
+        }
+        TypePtr argTy = checkExpr(e->args[0], tc.isizeTy());
+        if (!fc->unifier->unify(argTy, tc.isizeTy())) {
+            diags_.error(DiagID::TypeMismatch, e->args[0]->range,
+                         "'.offset' count must be 'isize', found '" +
+                             fc->unifier->resolveFinal(argTy)->toString() + "'");
+        }
+        e->builtinMethod = BuiltinMethodKind::PtrOffset;
+        return baseTy;
+    }
+
+    if (baseTy->isGenericParam()) {
+        diags_.error(DiagID::GenericOpUnsupported, e->range,
+                     "cannot call method '" + e->memberName + "' on unconstrained generic type '" +
+                         baseTy->toString() + "'");
+        return tc.errorTy();
+    }
+
+    if (e->isArrow && !baseTy->isPtr()) {
+        diags_.error(DiagID::UseDotForValue, e->range,
+                     "use '.' instead of '->' to call method '" + e->memberName + "' on a value");
+        return tc.errorTy();
+    }
+    if (!e->isArrow && baseTy->isPtr()) {
+        diags_.error(DiagID::UseArrowForPointer, e->range,
+                     "use '->' instead of '.' to call method '" + e->memberName + "' through a pointer");
+        return tc.errorTy();
+    }
+
+    TypePtr structTy = e->isArrow ? baseTy->pointee : baseTy;
+    if (!structTy->isStruct()) {
+        diags_.error(DiagID::MemberNotFound, e->memberRange,
+                     "type '" + structTy->toString() + "' does not support methods (impl is for structs only)");
+        return tc.errorTy();
+    }
+
+    const StructDecl *sd = structTy->structDecl;
+    const ImplBlock *impl = nullptr;
+    const MethodDecl *m = findMethod(sd, e->memberName, &impl);
+    if (!m) {
+        diags_.error(DiagID::MemberNotFound, e->memberRange,
+                     "no method '" + e->memberName + "' found on struct '" + sd->name + "'");
+        return tc.errorTy();
+    }
+
+    if (m->receiver == ReceiverKind::None) {
+        diags_.error(DiagID::MethodReceiverMismatch, e->memberRange,
+                     "'" + sd->name + "::" + m->name + "' is an associated function without a self receiver");
+        return tc.errorTy();
+    }
+    if (e->isArrow && m->receiver == ReceiverKind::SelfValue) {
+        diags_.error(DiagID::MethodReceiverMismatch, e->memberRange,
+                     "method '" + m->name + "' takes 'self' by value, not '*self'; dereference first or use '.'");
+        return tc.errorTy();
+    }
+    if (!e->isArrow && m->receiver == ReceiverKind::SelfPtr) {
+        diags_.error(DiagID::MethodReceiverMismatch, e->memberRange,
+                     "method '" + m->name + "' takes '*self'; take a pointer and call with '->'");
+        return tc.errorTy();
+    }
+    if (e->isArrow && baseTy->isConstPtr && m->receiver == ReceiverKind::SelfPtr) {
+        diags_.error(DiagID::CannotModifyConstPtr, e->range,
+                     "cannot call '*self' method '" + m->name + "' through a 'const *' pointer");
+        return tc.errorTy();
+    }
+
+    // Substitute owner generic args + method generic args
+    std::vector<GenericParam> allParams;
+    std::vector<GenericArgVal> allArgs;
+    if (impl) allParams = impl->genericParams;
+    allArgs = structTy->genericArgs;
+
+    std::vector<GenericArgVal> methodArgs;
+    if (m->isGeneric()) {
+        if (e->genericArgs.empty()) {
+            diags_.error(DiagID::InvalidGenericArity, e->range,
+                         "generic method '" + m->name + "' requires explicit turbofish '::<...>'");
+            return tc.errorTy();
+        }
+        if (!resolveGenericArgsForParams(m->genericParams, e->genericArgs, methodArgs, e->range)) {
+            return tc.errorTy();
+        }
+    }
+    for (const auto &gp : m->genericParams) allParams.push_back(gp);
+    for (const auto &ma : methodArgs) allArgs.push_back(ma);
+
+    if (e->args.size() != m->params.size()) {
+        diags_.error(DiagID::WrongCallArity, e->range,
+                     "method '" + m->name + "' expects " + std::to_string(m->params.size()) +
+                         " argument(s), got " + std::to_string(e->args.size()));
+    }
+    for (size_t i = 0; i < e->args.size() && i < m->params.size(); ++i) {
+        TypePtr expected = substituteType(m->params[i].resolvedType, allParams, allArgs);
+        TypePtr aty = checkExpr(e->args[i], expected);
+        if (!fc->unifier->unifyAssignable(aty, expected)) {
+            diags_.error(DiagID::TypeMismatch, e->args[i]->range,
+                         "argument " + std::to_string(i + 1) + " of '" + m->name + "': expected '" +
+                             expected->toString() + "', found '" +
+                             fc->unifier->resolveFinal(aty)->toString() + "'");
+        } else if (aty->isPtr() && expected->isPtr() && !aty->isConstPtr && expected->isConstPtr) {
+            e->args[i]->resolvedHasImplicitConstConv = true;
+        }
+    }
+
+    e->resolvedDecl = m;
+    e->resolvedAggregateType = structTy;
+    bool needsInst = sd->isGeneric() || (impl && !impl->genericParams.empty()) || m->isGeneric();
+    bool hasUnresolved = structTy->containsGenericOrUnresolved();
+    for (const auto &ma : methodArgs) {
+        if (ma.isType && ma.typeArg && ma.typeArg->containsGenericOrUnresolved()) hasUnresolved = true;
+    }
+    if (needsInst && !fc->isGenericBody && !hasUnresolved) {
+        if (MethodDecl *inst = instantiateMethod(m, structTy, structTy->genericArgs, methodArgs, e->range)) {
+            e->resolvedCalleeSymbol = inst->symbolName;
+            e->resolvedMethodInst = inst;
+        }
+    } else if (!needsInst) {
+        e->resolvedCalleeSymbol = m->symbolName;
+    }
+    return substituteType(m->resolvedRetType, allParams, allArgs);
+}
+
+TypePtr Sema::checkIndexExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr baseTy = checkExpr(e->lhs, nullptr);
+    TypePtr idxTy = checkExpr(e->rhs, tc.usizeTy());
+    baseTy = fc->unifier->resolve(baseTy);
+    if (baseTy->isError()) return tc.errorTy();
+
+    if (!isIntOrIntVar(idxTy, *fc->unifier)) {
+        diags_.error(DiagID::TypeMismatch, e->rhs->range, "array/pointer index must be an integer");
+    }
+
+    if (baseTy->isArray()) {
+        e->isLValue = e->lhs->isLValue;
+        e->isConstLValue = e->lhs->isConstLValue;
+        return baseTy->elemType;
+    }
+    if (baseTy->isPtr()) {
+        if (baseTy->pointee->isVoid()) {
+            diags_.error(DiagID::VoidValueDisallowed, e->range, "cannot index into '*void'");
+            return tc.errorTy();
+        }
+        e->isLValue = true;
+        e->isConstLValue = baseTy->isConstPtr;
+        return baseTy->pointee;
+    }
+    diags_.error(DiagID::InvalidIndexTarget, e->lhs->range,
+                 "cannot index into type '" + baseTy->toString() + "'");
+    return tc.errorTy();
+}
+
+TypePtr Sema::checkStructInitExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    (void)expectedType;
+    if (e->path.size() != 1) {
+        diags_.error(DiagID::UndefinedType, e->range, "invalid struct/union initializer path");
+        return tc.errorTy();
+    }
+    const std::string &name = e->path[0].name;
+    TypePtr aggTy = resolveStructOrUnionType(name, e->path[0].genericArgs, e->range);
+    if (!aggTy || aggTy->isError()) {
+        if (!aggTy) diags_.error(DiagID::UndefinedType, e->range, "unknown struct or union '" + name + "'");
+        return tc.errorTy();
+    }
+    e->resolvedAggregateType = aggTy;
+
+    if (aggTy->isUnion()) {
+        if (e->fieldInits.size() != 1) {
+            diags_.error(DiagID::UnionInitRequiresOneField, e->range,
+                         "union '" + name + "' initializer must specify exactly one field");
+            return aggTy;
+        }
+        uint32_t fidx = 0;
+        bool found = false;
+        TypePtr fty = lookupFieldType(aggTy, e->fieldInits[0].name, fidx, found);
+        if (!found) {
+            diags_.error(DiagID::UnknownStructField, e->fieldInits[0].range,
+                         "union '" + name + "' has no field '" + e->fieldInits[0].name + "'");
+            return aggTy;
+        }
+        e->fieldInits[0].resolvedFieldIdx = fidx;
+        TypePtr vt = checkExpr(e->fieldInits[0].value, fty);
+        if (!fc->unifier->unifyAssignable(vt, fty)) {
+            diags_.error(DiagID::TypeMismatch, e->fieldInits[0].value->range,
+                         "field '" + e->fieldInits[0].name + "': expected '" + fty->toString() +
+                             "', found '" + fc->unifier->resolveFinal(vt)->toString() + "'");
+        }
+        return aggTy;
+    }
+
+    // Struct
+    const auto &fields = aggTy->structDecl->fields;
+    std::vector<bool> filled(fields.size(), false);
+    for (auto &fi : e->fieldInits) {
+        uint32_t fidx = 0;
+        bool found = false;
+        TypePtr fty = lookupFieldType(aggTy, fi.name, fidx, found);
+        if (!found) {
+            diags_.error(DiagID::UnknownStructField, fi.range,
+                         "struct '" + name + "' has no field '" + fi.name + "'");
+            continue;
+        }
+        if (filled[fidx]) {
+            diags_.error(DiagID::DuplicateField, fi.range,
+                         "field '" + fi.name + "' specified more than once");
+        }
+        filled[fidx] = true;
+        fi.resolvedFieldIdx = fidx;
+        TypePtr vt = checkExpr(fi.value, fty);
+        if (!fc->unifier->unifyAssignable(vt, fty)) {
+            diags_.error(DiagID::TypeMismatch, fi.value->range,
+                         "field '" + fi.name + "': expected '" + fty->toString() +
+                             "', found '" + fc->unifier->resolveFinal(vt)->toString() + "'");
+        } else if (vt->isPtr() && fty->isPtr() && !vt->isConstPtr && fty->isConstPtr) {
+            fi.value->resolvedHasImplicitConstConv = true;
+        }
+    }
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (!filled[i]) {
+            diags_.error(DiagID::MissingStructField, e->range,
+                         "missing field '" + fields[i].name + "' in initializer for struct '" + name + "'");
+        }
+    }
+    return aggTy;
+}
+
+TypePtr Sema::checkArrayInitExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr elemExpected = nullptr;
+    if (expectedType) {
+        TypePtr exp = fc->unifier->resolve(expectedType);
+        if (exp && exp->isArray()) elemExpected = exp->elemType;
+    }
+    if (e->elements.empty()) {
+        diags_.error(DiagID::ArrayLengthNegativeOrZero, e->range, "empty array literal is not allowed");
+        return tc.errorTy();
+    }
+    TypePtr elemTy = elemExpected ? elemExpected : tc.freshTypeVar(TypeVarKind::Any);
+    for (Expr *el : e->elements) {
+        TypePtr t = checkExpr(el, elemTy);
+        if (!fc->unifier->unifyAssignable(t, elemTy)) {
+            diags_.error(DiagID::TypeMismatch, el->range,
+                         "array element type mismatch: expected '" +
+                             fc->unifier->resolveFinal(elemTy)->toString() + "', found '" +
+                             fc->unifier->resolveFinal(t)->toString() + "'");
+        }
+    }
+    return tc.getArrayType(fc->unifier->resolve(elemTy), e->elements.size());
+}
+
+TypePtr Sema::checkArrayRepeatExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr elemExpected = nullptr;
+    if (expectedType) {
+        TypePtr exp = fc->unifier->resolve(expectedType);
+        if (exp && exp->isArray()) elemExpected = exp->elemType;
+    }
+    TypePtr elemTy = checkExpr(e->lhs, elemExpected);
+    if (elemExpected && !fc->unifier->unifyAssignable(elemTy, elemExpected)) {
+        diags_.error(DiagID::TypeMismatch, e->lhs->range,
+                     "array repeat element mismatch: expected '" + elemExpected->toString() +
+                         "', found '" + fc->unifier->resolveFinal(elemTy)->toString() + "'");
+    }
+    ConstEvaluator ev(tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); });
+    auto countVal = ev.eval(e->repeatCount, tc.usizeTy());
+    if (!countVal || countVal->kind != ConstValue::Kind::Int || countVal->asSigned() <= 0) {
+        diags_.error(DiagID::ArrayLengthNegativeOrZero, e->repeatCount->range,
+                     "array repeat count must be a positive constant integer");
+        return tc.errorTy();
+    }
+    uint64_t n = static_cast<uint64_t>(countVal->intBits);
+    e->resolvedConstOffset = n;
+    return tc.getArrayType(elemExpected ? elemExpected : fc->unifier->resolve(elemTy), n);
+}
+
+TypePtr Sema::checkSizeOrAlignOfExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr q = nullptr;
+
+    if (e->queryIsType) {
+        q = resolveTypeExpr(e->queryType);
+    } else if (e->queryType && e->queryExpr && e->queryExpr->kind == ExprKind::Path &&
+               e->queryExpr->path.size() == 1) {
+        // Ambiguous single identifier: prefer Value (local/static) if present, else Type
+        const std::string &name = e->queryExpr->path[0].name;
+        if (auto *vs = scopes_.lookupValue(name)) {
+            if (vs->kind == BindingKind::Local || vs->kind == BindingKind::Param ||
+                vs->kind == BindingKind::Static || vs->kind == BindingKind::Const) {
+                q = checkExpr(e->queryExpr, nullptr);
+            }
+        }
+        if (!q) {
+            if (scopes_.lookupType(name) || tc.lookupPrimitive(name) || activeTypeSubs_.count(name)) {
+                q = resolveTypeExpr(e->queryType);
+            } else {
+                q = checkExpr(e->queryExpr, nullptr);
+            }
+        }
+    } else if (e->queryExpr) {
+        q = checkExpr(e->queryExpr, nullptr);
+    }
+
+    q = fc->unifier->resolveFinal(q);
+    if (q && q->isVoid()) {
+        diags_.error(DiagID::VoidValueDisallowed, e->range, "cannot compute size or alignment of 'void'");
+    }
+    e->resolvedAggregateType = q;
+    if (q && !q->isError() && !q->containsGenericOrUnresolved() && !q->containsTypeVar()) {
+        e->resolvedConstOffset = (e->kind == ExprKind::SizeOf)
+                                     ? layout_.sizeOf(q, e->range)
+                                     : layout_.alignOf(q, e->range);
+    }
+    return tc.usizeTy();
+}
+
+TypePtr Sema::checkOffsetOfExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    TypePtr q = resolveTypeExpr(e->queryType);
+    e->resolvedAggregateType = q;
+    if (!q || !q->isAggregate()) {
+        diags_.error(DiagID::InvalidOffsetOf, e->range, "offsetof requires a struct or union type");
+        return tc.usizeTy();
+    }
+    uint32_t fidx = 0;
+    bool found = false;
+    lookupFieldType(q, e->offsetofField, fidx, found);
+    if (!found) {
+        diags_.error(DiagID::MemberNotFound, e->memberRange,
+                     "field '" + e->offsetofField + "' not found in '" + q->toString() + "'");
+        return tc.usizeTy();
+    }
+    auto lay = layout_.computeRecordLayout(q, e->range);
+    if (lay) {
+        e->resolvedConstOffset = lay->fieldOffsets[fidx];
+    }
+    return tc.usizeTy();
+}
+
+TypePtr Sema::checkVaIntrinsicExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr vaListPtrTy = tc.getPtrType(tc.vaListTy(), false);
+
+    switch (e->kind) {
+        case ExprKind::VaStart: {
+            if (!fc->isVariadic) {
+                diags_.error(DiagID::InvalidVaIntrinsic, e->range,
+                             "'va_start' can only be used inside a variadic function");
+            }
+            TypePtr apTy = checkExpr(e->lhs, vaListPtrTy);
+            if (!fc->unifier->unify(apTy, vaListPtrTy)) {
+                diags_.error(DiagID::ExpectedMutablePtr, e->lhs->range,
+                             "'va_start' first argument must have type '*va_list'");
+            }
+            checkExpr(e->rhs, nullptr);
+            if (e->rhs && e->rhs->kind == ExprKind::Path && e->rhs->path.size() == 1 &&
+                !fc->lastFixedParamName.empty() && e->rhs->path[0].name != fc->lastFixedParamName) {
+                diags_.error(DiagID::InvalidVaIntrinsic, e->rhs->range,
+                             "'va_start' second argument should be the last fixed parameter '" +
+                                 fc->lastFixedParamName + "'");
+            }
+            return tc.unitTy();
+        }
+        case ExprKind::VaCopy: {
+            TypePtr dstTy = checkExpr(e->lhs, vaListPtrTy);
+            TypePtr srcTy = checkExpr(e->rhs, tc.getPtrType(tc.vaListTy(), true));
+            if (!fc->unifier->unify(dstTy, vaListPtrTy)) {
+                diags_.error(DiagID::ExpectedMutablePtr, e->lhs->range,
+                             "'va_copy' destination must have type '*va_list'");
+            }
+            if (!fc->unifier->unifyAssignable(srcTy, tc.getPtrType(tc.vaListTy(), true))) {
+                diags_.error(DiagID::TypeMismatch, e->rhs->range,
+                             "'va_copy' source must have type '*va_list' or 'const *va_list'");
+            }
+            return tc.unitTy();
+        }
+        case ExprKind::VaEnd: {
+            TypePtr apTy = checkExpr(e->lhs, vaListPtrTy);
+            if (!fc->unifier->unify(apTy, vaListPtrTy)) {
+                diags_.error(DiagID::ExpectedMutablePtr, e->lhs->range,
+                             "'va_end' argument must have type '*va_list'");
+            }
+            return tc.unitTy();
+        }
+        case ExprKind::VaArg: {
+            TypePtr apTy = checkExpr(e->lhs, vaListPtrTy);
+            if (!fc->unifier->unify(apTy, vaListPtrTy)) {
+                diags_.error(DiagID::ExpectedMutablePtr, e->lhs->range,
+                             "'va_arg' argument must have type '*va_list'");
+            }
+            if (e->genericArgs.size() != 1 || e->genericArgs[0].isConst || !e->genericArgs[0].typeArg) {
+                diags_.error(DiagID::InvalidVaIntrinsic, e->range, "va_arg requires exactly one type argument");
+                return tc.errorTy();
+            }
+            TypePtr target = resolveTypeExpr(e->genericArgs[0].typeArg);
+            checkNoVoidValue(target, e->genericArgs[0].range, "va_arg type");
+            if (isPromotedVarArgType(target)) {
+                diags_.warn(DiagID::VaArgTypePromotedWarning, e->range,
+                            "type '" + target->toString() +
+                                "' is subject to C default argument promotion in variadic calls; use 'i32' or 'f64'");
+            }
+            e->resolvedAggregateType = target;
+            return target;
+        }
+        default:
+            return tc.errorTy();
+    }
+}
+
+TypePtr Sema::checkIfExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr condTy = checkExpr(e->cond, tc.boolTy());
+    if (!fc->unifier->unify(condTy, tc.boolTy())) {
+        diags_.error(DiagID::TypeMismatch, e->cond->range,
+                     "'if' condition must be 'bool', found '" +
+                         fc->unifier->resolveFinal(condTy)->toString() + "'");
+    }
+    TypePtr thenTy = checkBlock(e->thenBranch, expectedType, true);
+    if (!e->elseBranch) {
+        return tc.unitTy();
+    }
+    TypePtr elseTy = (e->elseBranch->kind == ExprKind::If)
+                         ? checkIfExpr(e->elseBranch, expectedType ? expectedType : thenTy)
+                         : checkBlock(e->elseBranch, expectedType ? expectedType : thenTy, true);
+    if (!fc->unifier->unify(thenTy, elseTy)) {
+        // Allow mismatch when one branch ends with explicit return / break / continue (diverging)
+        auto endsWithReturn = [](const Expr *blk) {
+            if (!blk || blk->kind != ExprKind::Block || blk->tailExpr || blk->stmts.empty()) return false;
+            StmtKind k = blk->stmts.back()->kind;
+            return k == StmtKind::Return || k == StmtKind::Break || k == StmtKind::Continue;
+        };
+        if (endsWithReturn(e->thenBranch)) return elseTy;
+        if (endsWithReturn(e->elseBranch)) return thenTy;
+        if (expectedType && expectedType->isUnit()) return tc.unitTy();
+        diags_.error(DiagID::TypeMismatch, e->range,
+                     "'if' and 'else' branches have incompatible types: '" +
+                         fc->unifier->resolveFinal(thenTy)->toString() + "' and '" +
+                         fc->unifier->resolveFinal(elseTy)->toString() + "'");
+        return tc.errorTy();
+    }
+    return fc->unifier->resolve(thenTy);
+}
+
+TypePtr Sema::checkWhileExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr condTy = checkExpr(e->cond, tc.boolTy());
+    if (!fc->unifier->unify(condTy, tc.boolTy())) {
+        diags_.error(DiagID::TypeMismatch, e->cond->range,
+                     "'while' condition must be 'bool', found '" +
+                         fc->unifier->resolveFinal(condTy)->toString() + "'");
+    }
+    fc->loopDepth++;
+    fc->loopBreakTypes.push_back(tc.unitTy());
+    checkBlock(e->thenBranch, tc.unitTy(), true);
+    fc->loopBreakTypes.pop_back();
+    fc->loopDepth--;
+    return tc.unitTy();
+}
+
+TypePtr Sema::checkLoopExpr(Expr *e) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr breakTy = tc.freshTypeVar(TypeVarKind::Any);
+    fc->loopDepth++;
+    fc->loopBreakTypes.push_back(breakTy);
+    checkBlock(e->thenBranch, tc.unitTy(), true);
+    fc->loopBreakTypes.pop_back();
+    fc->loopDepth--;
+    TypePtr resolved = fc->unifier->resolve(breakTy);
+    return resolved->isTypeVar() && resolved->typeVarKind == TypeVarKind::Any ? tc.unitTy() : resolved;
+}
+
+void Sema::checkMatchPattern(Pattern *pat, TypePtr scrutTy) {
+    if (!pat) return;
+    auto *fc = curFn();
+    switch (pat->kind) {
+        case PatternKind::Wildcard:
+            return;
+        case PatternKind::Or:
+            for (Pattern *alt : pat->alternatives) checkMatchPattern(alt, scrutTy);
+            return;
+        case PatternKind::Bool:
+            if (!fc->unifier->unify(scrutTy, ctx_.types().boolTy())) {
+                diags_.error(DiagID::InvalidMatchPattern, pat->range,
+                             "boolean pattern does not match scrutinee type '" + scrutTy->toString() + "'");
+            }
+            return;
+        case PatternKind::Byte:
+        case PatternKind::ByteRange:
+            if (!isIntOrIntVar(scrutTy, *fc->unifier)) {
+                diags_.error(DiagID::InvalidMatchPattern, pat->range,
+                             "byte pattern requires integer scrutinee type");
+            }
+            return;
+        case PatternKind::Int:
+        case PatternKind::IntRange:
+            if (!isIntOrIntVar(scrutTy, *fc->unifier)) {
+                diags_.error(DiagID::InvalidMatchPattern, pat->range,
+                             "integer pattern does not match scrutinee type '" + scrutTy->toString() + "'");
+            }
+            return;
+        case PatternKind::EnumPath: {
+            auto it = enums_.find(pat->enumName);
+            if (it == enums_.end()) {
+                diags_.error(DiagID::UndefinedType, pat->range,
+                             "unknown enum '" + pat->enumName + "' in match pattern");
+                return;
+            }
+            const EnumDecl *ed = it->second;
+            TypePtr ety = ctx_.types().getEnumType(ed);
+            if (!fc->unifier->unify(scrutTy, ety)) {
+                diags_.error(DiagID::InvalidMatchPattern, pat->range,
+                             "pattern enum '" + pat->enumName + "' does not match scrutinee type '" +
+                                 scrutTy->toString() + "'");
+                return;
+            }
+            for (uint32_t i = 0; i < ed->variants.size(); ++i) {
+                if (ed->variants[i].name == pat->variantName) {
+                    pat->resolvedEnum = ed;
+                    pat->resolvedVariantIndex = i;
+                    pat->resolvedDiscriminant = ed->variants[i].resolvedValue;
+                    return;
+                }
+            }
+            diags_.error(DiagID::MemberNotFound, pat->range,
+                         "enum '" + pat->enumName + "' has no variant '" + pat->variantName + "'");
+            return;
+        }
+    }
+}
+
+void Sema::checkMatchExhaustiveness(const Expr *matchExpr, TypePtr scrutTy) {
+    bool hasWildcard = false;
+    bool hasTrue = false, hasFalse = false;
+    std::set<uint32_t> coveredVariants;
+
+    std::function<void(const Pattern *)> collect = [&](const Pattern *p) {
+        if (!p) return;
+        if (p->kind == PatternKind::Wildcard) hasWildcard = true;
+        else if (p->kind == PatternKind::Bool) {
+            if (p->boolVal) hasTrue = true;
+            else hasFalse = true;
+        } else if (p->kind == PatternKind::EnumPath && p->resolvedEnum) {
+            coveredVariants.insert(p->resolvedVariantIndex);
+        } else if (p->kind == PatternKind::Or) {
+            for (const Pattern *alt : p->alternatives) collect(alt);
+        }
+    };
+
+    for (const auto &arm : matchExpr->arms) {
+        if (hasWildcard) {
+            diags_.warn(DiagID::UnreachablePatternWarning, arm.range, "unreachable match arm after wildcard '_'");
+        }
+        collect(arm.pattern);
+    }
+    if (hasWildcard || !scrutTy || scrutTy->isError()) return;
+
+    if (scrutTy->isBool()) {
+        if (!hasTrue || !hasFalse) {
+            diags_.error(DiagID::NonExhaustiveMatch, matchExpr->range,
+                         "non-exhaustive match on 'bool'; cover both 'true' and 'false' or add '_'");
+        }
+    } else if (scrutTy->isEnum() && scrutTy->enumDecl) {
+        if (coveredVariants.size() < scrutTy->enumDecl->variants.size()) {
+            diags_.error(DiagID::NonExhaustiveMatch, matchExpr->range,
+                         "non-exhaustive match on enum '" + scrutTy->enumDecl->name +
+                             "'; add missing variants or wildcard '_'");
+        }
+    } else if (scrutTy->isInt()) {
+        diags_.error(DiagID::NonExhaustiveMatch, matchExpr->range,
+                     "non-exhaustive match on integer type '" + scrutTy->toString() +
+                         "'; add a wildcard '_' arm");
+    }
+}
+
+TypePtr Sema::checkMatchExpr(Expr *e, TypePtr expectedType) {
+    auto &tc = ctx_.types();
+    auto *fc = curFn();
+    TypePtr scrutTy = checkExpr(e->scrutinee, nullptr);
+    scrutTy = fc->unifier->resolve(scrutTy);
+    if (!scrutTy->isError() && !scrutTy->isBool() && !scrutTy->isEnum() &&
+        !isIntOrIntVar(scrutTy, *fc->unifier)) {
+        diags_.error(DiagID::TypeMismatch, e->scrutinee->range,
+                     "match scrutinee must be integer, bool, or enum, found '" + scrutTy->toString() + "'");
+    }
+
+    TypePtr resultTy = expectedType ? expectedType : tc.freshTypeVar(TypeVarKind::Any);
+    bool anyArm = false;
+    for (auto &arm : e->arms) {
+        checkMatchPattern(arm.pattern, scrutTy);
+        TypePtr armTy = checkExpr(arm.body, expectedType ? expectedType : (anyArm ? resultTy : nullptr));
+        anyArm = true;
+        if (!fc->unifier->unifyAssignable(armTy, resultTy)) {
+            diags_.error(DiagID::TypeMismatch, arm.body->range,
+                         "match arm type mismatch: expected '" +
+                             fc->unifier->resolveFinal(resultTy)->toString() + "', found '" +
+                             fc->unifier->resolveFinal(armTy)->toString() + "'");
+        }
+    }
+    checkMatchExhaustiveness(e, fc->unifier->resolve(scrutTy));
+    TypePtr finalRes = fc->unifier->resolve(resultTy);
+    return (finalRes->isTypeVar() && finalRes->typeVarKind == TypeVarKind::Any) ? tc.unitTy() : finalRes;
+}
+
+} // namespace krust

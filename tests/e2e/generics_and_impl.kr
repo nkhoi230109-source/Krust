@@ -1,0 +1,41 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: cap=8 snap=2 after=99 id=42,77 nested=64
+
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+struct Ring<T, const N: usize> {
+    slots: [T; N],
+    head: usize,
+}
+
+struct Wrapper<U> {
+    inner: U,
+}
+
+impl<T, const N: usize> Ring<T, N> {
+    fn cap() -> usize { N }
+    fn snapshot(self) -> usize { self.head }
+    fn set_head(*self, h: usize) { self->head = h; }
+    fn first_plus<R>(self, fallback: R) -> R { fallback }
+}
+
+fn id<T>(x: T) -> T { x }
+fn bounce<T>(x: T) -> T { id(x) }
+
+fn main() -> i32 {
+    let r = Ring::<u8, 8> { slots: [0; 8], head: 2 };
+    let rp: *Ring<u8, 8> = &r;
+    let snap = r.snapshot();
+    rp->set_head(99);
+    let a = bounce(42);
+    let b = r.first_plus::<i32>(77);
+    let w = Wrapper::<Ring<u8, 8>> { inner: r };
+    let nested_sz = sizeof(w.inner.slots) * 8;
+
+    printf(c"cap=%zu snap=%zu after=%zu id=%d,%d nested=%zu\n",
+           Ring::<u8, 8>::cap(), snap, r.head, a, b, nested_sz);
+    0
+}

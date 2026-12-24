@@ -1,0 +1,16 @@
+// Standard C & POSIX <setjmp.h> (verified size=200, align=8 on Linux x86_64 glibc)
+
+#[repr(C)]
+struct jmp_buf {
+    _raw: [u64; 25],
+}
+
+#[link("c")]
+extern "C" {
+    fn _setjmp(env: *jmp_buf) -> i32;
+    fn _longjmp(env: *jmp_buf, val: i32);
+    fn setjmp(env: *jmp_buf) -> i32;
+    fn longjmp(env: *jmp_buf, val: i32);
+    fn sigsetjmp(env: *jmp_buf, savesigs: i32) -> i32;
+    fn siglongjmp(env: *jmp_buf, val: i32);
+}

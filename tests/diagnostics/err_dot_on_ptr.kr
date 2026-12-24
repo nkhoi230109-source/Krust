@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0310
+struct S { x: i32 }
+fn f(p: *S) -> i32 {
+    p.x
+}
+fn main() -> i32 { 0 }

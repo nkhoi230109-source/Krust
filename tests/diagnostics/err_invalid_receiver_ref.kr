@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0108
+struct S { x: i32 }
+impl S {
+    fn bad(&self) {}
+}
+fn main() -> i32 { 0 }

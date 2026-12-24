@@ -1,0 +1,98 @@
+// Standard C & POSIX <signal.h> (verified on Linux x86_64 glibc)
+
+import "types.kr";
+
+const SIGHUP: i32 = 1;
+const SIGINT: i32 = 2;
+const SIGQUIT: i32 = 3;
+const SIGILL: i32 = 4;
+const SIGTRAP: i32 = 5;
+const SIGABRT: i32 = 6;
+const SIGBUS: i32 = 7;
+const SIGFPE: i32 = 8;
+const SIGKILL: i32 = 9;
+const SIGUSR1: i32 = 10;
+const SIGSEGV: i32 = 11;
+const SIGUSR2: i32 = 12;
+const SIGPIPE: i32 = 13;
+const SIGALRM: i32 = 14;
+const SIGTERM: i32 = 15;
+const SIGSTKFLT: i32 = 16;
+const SIGCHLD: i32 = 17;
+const SIGCONT: i32 = 18;
+const SIGSTOP: i32 = 19;
+const SIGTSTP: i32 = 20;
+const SIGTTIN: i32 = 21;
+const SIGTTOU: i32 = 22;
+const SIGURG: i32 = 23;
+const SIGXCPU: i32 = 24;
+const SIGXFSZ: i32 = 25;
+const SIGVTALRM: i32 = 26;
+const SIGPROF: i32 = 27;
+const SIGWINCH: i32 = 28;
+const SIGIO: i32 = 29;
+const SIGPWR: i32 = 30;
+const SIGSYS: i32 = 31;
+
+const SIG_BLOCK: i32 = 0;
+const SIG_UNBLOCK: i32 = 1;
+const SIG_SETMASK: i32 = 2;
+
+const SA_NOCLDSTOP: i32 = 1;
+const SA_NOCLDWAIT: i32 = 2;
+const SA_SIGINFO: i32 = 4;
+const SA_ONSTACK: i32 = 134217728;
+const SA_RESTART: i32 = 268435456;
+const SA_NODEFER: i32 = 1073741824;
+const SA_RESETHAND: u32 = 2147483648u32;
+
+type SigHandler = extern "C" fn(i32);
+
+fn sig_dfl() -> SigHandler { 0isize as SigHandler }
+fn sig_ign() -> SigHandler { 1isize as SigHandler }
+fn sig_err() -> SigHandler { -1isize as SigHandler }
+
+// Verified size=128, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct sigset_t {
+    __val: [u64; 16],
+}
+
+// Verified size=152, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct sigaction_t {
+    sa_handler: SigHandler,
+    sa_mask: sigset_t,
+    sa_flags: i32,
+    sa_restorer: extern "C" fn(),
+}
+
+// Verified size=24, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct stack_t {
+    ss_sp: *void,
+    ss_flags: i32,
+    ss_size: usize,
+}
+
+#[link("c")]
+extern "C" {
+    fn signal(signum: i32, handler: SigHandler) -> SigHandler;
+    fn sigaction(signum: i32, act: const *sigaction_t, oldact: *sigaction_t) -> i32;
+    fn kill(pid: pid_t, sig: i32) -> i32;
+    fn killpg(pgrp: pid_t, sig: i32) -> i32;
+    fn raise(sig: i32) -> i32;
+    fn alarm(seconds: u32) -> u32;
+    fn pause() -> i32;
+    fn sigprocmask(how: i32, set: const *sigset_t, oldset: *sigset_t) -> i32;
+    fn sigpending(set: *sigset_t) -> i32;
+    fn sigsuspend(mask: const *sigset_t) -> i32;
+    fn sigemptyset(set: *sigset_t) -> i32;
+    fn sigfillset(set: *sigset_t) -> i32;
+    fn sigaddset(set: *sigset_t, signum: i32) -> i32;
+    fn sigdelset(set: *sigset_t, signum: i32) -> i32;
+    fn sigismember(set: const *sigset_t, signum: i32) -> i32;
+    fn sigaltstack(ss: const *stack_t, old_ss: *stack_t) -> i32;
+    fn sigwait(set: const *sigset_t, sig: *i32) -> i32;
+    fn psignal(sig: i32, s: const *u8);
+}

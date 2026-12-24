@@ -1,0 +1,45 @@
+// Standard C & POSIX <string.h> / <strings.h>
+
+#[link("c")]
+extern "C" {
+    // Raw memory operations
+    fn memcpy(dest: *void, src: const *void, n: usize) -> *void;
+    fn memmove(dest: *void, src: const *void, n: usize) -> *void;
+    fn memset(s: *void, c: i32, n: usize) -> *void;
+    fn memcmp(s1: const *void, s2: const *void, n: usize) -> i32;
+    fn memchr(s: const *void, c: i32, n: usize) -> *void;
+    fn memrchr(s: const *void, c: i32, n: usize) -> *void;
+    fn memmem(haystack: const *void, haystacklen: usize,
+              needle: const *void, needlelen: usize) -> *void;
+    fn explicit_bzero(s: *void, n: usize);
+
+    // C string operations
+    fn strlen(s: const *u8) -> usize;
+    fn strnlen(s: const *u8, maxlen: usize) -> usize;
+    fn strcpy(dest: *u8, src: const *u8) -> *u8;
+    fn strncpy(dest: *u8, src: const *u8, n: usize) -> *u8;
+    fn stpcpy(dest: *u8, src: const *u8) -> *u8;
+    fn stpncpy(dest: *u8, src: const *u8, n: usize) -> *u8;
+    fn strcat(dest: *u8, src: const *u8) -> *u8;
+    fn strncat(dest: *u8, src: const *u8, n: usize) -> *u8;
+    fn strcmp(s1: const *u8, s2: const *u8) -> i32;
+    fn strncmp(s1: const *u8, s2: const *u8, n: usize) -> i32;
+    fn strcasecmp(s1: const *u8, s2: const *u8) -> i32;
+    fn strncasecmp(s1: const *u8, s2: const *u8, n: usize) -> i32;
+    fn strcoll(s1: const *u8, s2: const *u8) -> i32;
+    fn strxfrm(dest: *u8, src: const *u8, n: usize) -> usize;
+    fn strchr(s: const *u8, c: i32) -> *u8;
+    fn strrchr(s: const *u8, c: i32) -> *u8;
+    fn strstr(haystack: const *u8, needle: const *u8) -> *u8;
+    fn strpbrk(s: const *u8, accept: const *u8) -> *u8;
+    fn strspn(s: const *u8, accept: const *u8) -> usize;
+    fn strcspn(s: const *u8, reject: const *u8) -> usize;
+    fn strtok(str: *u8, delim: const *u8) -> *u8;
+    fn strtok_r(str: *u8, delim: const *u8, saveptr: **u8) -> *u8;
+    fn strdup(s: const *u8) -> *u8;
+    fn strndup(s: const *u8, n: usize) -> *u8;
+    fn strerror(errnum: i32) -> *u8;
+    fn strerror_r(errnum: i32, buf: *u8, buflen: usize) -> i32;
+    fn strsignal(sig: i32) -> *u8;
+    fn ffs(i: i32) -> i32;
+}

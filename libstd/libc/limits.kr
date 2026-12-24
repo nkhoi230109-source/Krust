@@ -1,0 +1,35 @@
+// Standard C <limits.h> and POSIX path/resource limits (Linux x86_64)
+
+const CHAR_BIT: i32 = 8;
+
+const SCHAR_MIN: i8 = -128i8;
+const SCHAR_MAX: i8 = 127i8;
+const UCHAR_MAX: u8 = 255u8;
+
+const SHRT_MIN: i16 = -32768i16;
+const SHRT_MAX: i16 = 32767i16;
+const USHRT_MAX: u16 = 65535u16;
+
+const INT_MIN: i32 = -2147483647 - 1;
+const INT_MAX: i32 = 2147483647;
+const UINT_MAX: u32 = 4294967295u32;
+
+const LONG_MIN: i64 = -9223372036854775807i64 - 1i64;
+const LONG_MAX: i64 = 9223372036854775807i64;
+const ULONG_MAX: u64 = 18446744073709551615u64;
+
+const LLONG_MIN: i64 = -9223372036854775807i64 - 1i64;
+const LLONG_MAX: i64 = 9223372036854775807i64;
+const ULLONG_MAX: u64 = 18446744073709551615u64;
+
+const SIZE_MAX: usize = 18446744073709551615usize;
+const SSIZE_MAX: isize = 9223372036854775807isize;
+const PTRDIFF_MAX: isize = 9223372036854775807isize;
+
+const PATH_MAX: usize = 4096usize;
+const NAME_MAX: usize = 255usize;
+const PIPE_BUF: usize = 4096usize;
+const LINE_MAX: usize = 2048usize;
+const HOST_NAME_MAX: usize = 64usize;
+const LOGIN_NAME_MAX: usize = 256usize;
+const IOV_MAX: usize = 1024usize;

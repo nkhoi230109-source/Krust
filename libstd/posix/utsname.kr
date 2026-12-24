@@ -1,0 +1,16 @@
+// POSIX <sys/utsname.h> (verified size=390, align=1 on Linux x86_64 glibc)
+
+#[repr(C)]
+struct utsname {
+    sysname: [u8; 65],
+    nodename: [u8; 65],
+    release: [u8; 65],
+    version: [u8; 65],
+    machine: [u8; 65],
+    domainname: [u8; 65],
+}
+
+#[link("c")]
+extern "C" {
+    fn uname(buf: *utsname) -> i32;
+}

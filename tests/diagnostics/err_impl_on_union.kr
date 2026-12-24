@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0208
+union U { a: i32 }
+impl U {
+    fn f(self) -> i32 { self.a }
+}
+fn main() -> i32 { 0 }

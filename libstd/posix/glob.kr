@@ -1,0 +1,27 @@
+// POSIX <glob.h> (verified on Linux x86_64 glibc)
+
+const GLOB_ERR: i32 = 1;
+const GLOB_MARK: i32 = 2;
+const GLOB_NOSORT: i32 = 4;
+const GLOB_DOOFFS: i32 = 8;
+const GLOB_NOCHECK: i32 = 16;
+const GLOB_APPEND: i32 = 32;
+const GLOB_NOESCAPE: i32 = 64;
+const GLOB_NOMATCH: i32 = 3;
+
+// Verified size=72, align=8
+#[repr(C)]
+struct glob_t {
+    gl_pathc: usize,
+    gl_pathv: **u8,
+    gl_offs: usize,
+    _internal: [u64; 6],
+}
+
+type GlobErrFn = extern "C" fn(const *u8, i32) -> i32;
+
+#[link("c")]
+extern "C" {
+    fn glob(pattern: const *u8, flags: i32, errfunc: GlobErrFn, pglob: *glob_t) -> i32;
+    fn globfree(pglob: *glob_t);
+}

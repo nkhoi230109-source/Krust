@@ -1,0 +1,85 @@
+// POSIX <termios.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "ioctl.kr";
+
+const TCSANOW: i32 = 0;
+const TCSADRAIN: i32 = 1;
+const TCSAFLUSH: i32 = 2;
+
+const TCIFLUSH: i32 = 0;
+const TCOFLUSH: i32 = 1;
+const TCIOFLUSH: i32 = 2;
+
+const VINTR: usize = 0usize;
+const VQUIT: usize = 1usize;
+const VERASE: usize = 2usize;
+const VKILL: usize = 3usize;
+const VEOF: usize = 4usize;
+const VTIME: usize = 5usize;
+const VMIN: usize = 6usize;
+const VSTART: usize = 8usize;
+const VSTOP: usize = 9usize;
+const VSUSP: usize = 10usize;
+
+const IGNBRK: tcflag_t = 1u32;
+const BRKINT: tcflag_t = 2u32;
+const ICRNL: tcflag_t = 256u32;
+const IXON: tcflag_t = 1024u32;
+const OPOST: tcflag_t = 1u32;
+const ONLCR: tcflag_t = 4u32;
+const CS8: tcflag_t = 48u32;
+const CREAD: tcflag_t = 128u32;
+const CLOCAL: tcflag_t = 2048u32;
+const ISIG: tcflag_t = 1u32;
+const ICANON: tcflag_t = 2u32;
+const ECHO: tcflag_t = 8u32;
+const ECHOE: tcflag_t = 16u32;
+const ECHOK: tcflag_t = 32u32;
+const ECHONL: tcflag_t = 64u32;
+const IEXTEN: tcflag_t = 32768u32;
+
+const B0: speed_t = 0u32;
+const B9600: speed_t = 9600u32;
+const B19200: speed_t = 19200u32;
+const B38400: speed_t = 38400u32;
+const B57600: speed_t = 57600u32;
+const B115200: speed_t = 115200u32;
+
+// Verified size=60, align=4 on Linux x86_64 glibc
+#[repr(C)]
+struct termios {
+    c_iflag: tcflag_t,
+    c_oflag: tcflag_t,
+    c_cflag: tcflag_t,
+    c_lflag: tcflag_t,
+    c_line: cc_t,
+    c_cc: [cc_t; 32],
+    c_ispeed: speed_t,
+    c_ospeed: speed_t,
+}
+
+// Verified size=8, align=2
+#[repr(C)]
+struct winsize {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+}
+
+#[link("c")]
+extern "C" {
+    fn tcgetattr(fd: i32, termios_p: *termios) -> i32;
+    fn tcsetattr(fd: i32, optional_actions: i32, termios_p: const *termios) -> i32;
+    fn tcsendbreak(fd: i32, duration: i32) -> i32;
+    fn tcdrain(fd: i32) -> i32;
+    fn tcflush(fd: i32, queue_selector: i32) -> i32;
+    fn tcflow(fd: i32, action: i32) -> i32;
+    fn cfmakeraw(termios_p: *termios);
+    fn cfgetispeed(termios_p: const *termios) -> speed_t;
+    fn cfgetospeed(termios_p: const *termios) -> speed_t;
+    fn cfsetispeed(termios_p: *termios, speed: speed_t) -> i32;
+    fn cfsetospeed(termios_p: *termios, speed: speed_t) -> i32;
+    fn cfsetspeed(termios_p: *termios, speed: speed_t) -> i32;
+}

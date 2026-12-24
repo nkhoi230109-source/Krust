@@ -1,0 +1,313 @@
+(* ============================================================================
+ * Krust Formal Grammar (ISO/IEC 14977-style EBNF)
+ * ============================================================================
+ * Notation:
+ *   =          definition
+ *   ,          concatenation
+ *   |          alternation
+ *   [ x ]      optional (0 or 1)
+ *   { x }      repetition (0 or more)
+ *   ( ... )    grouping
+ *   "..."      terminal literal
+ *   (* ... *)  comment
+ *   ? ... ?    special lexical sequence
+ *
+ * Conventions:
+ *   - Whitespace and comments (// line comments, /* nested block comments */)
+ *     are skipped between tokens.
+ *   - Expressions use precedence levels lowest-to-highest below; the parser
+ *     implements them with a Pratt precedence-climbing loop.
+ * ========================================================================== *)
+
+(* --- Lexical Grammar ------------------------------------------------------ *)
+
+digit           = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+hex_digit       = digit | "a".."f" | "A".."F" ;
+oct_digit       = "0".."7" ;
+bin_digit       = "0" | "1" ;
+alpha           = "a".."z" | "A".."Z" ;
+ident_start     = alpha | "_" ;
+ident_cont      = ident_start | digit ;
+
+ident           = ident_start , { ident_cont } ;
+                  (* excluding reserved keywords *)
+
+int_suffix      = "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" ;
+float_suffix    = "f32" | "f64" ;
+
+dec_int         = digit , { digit | "_" } ;
+hex_int         = "0" , ( "x" | "X" ) , hex_digit , { hex_digit | "_" } ;
+oct_int         = "0" , ( "o" | "O" ) , oct_digit , { oct_digit | "_" } ;
+bin_int         = "0" , ( "b" | "B" ) , bin_digit , { bin_digit | "_" } ;
+
+int_literal     = ( hex_int | oct_int | bin_int | dec_int ) , [ int_suffix ] ;
+
+exponent        = ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit | "_" } ;
+float_literal   = ( dec_int , "." , dec_int , [ exponent ] , [ float_suffix ] )
+                | ( dec_int , exponent , [ float_suffix ] )
+                | ( dec_int , float_suffix ) ;
+
+escape_seq      = "\\" , ( "n" | "r" | "t" | "\\" | "\"" | "'" | "0"
+                         | ( "x" , hex_digit , hex_digit ) ) ;
+
+c_string_lit    = "c\"" , { ? any char except '"' and '\\' ? | escape_seq } , "\"" ;
+string_lit      = "\"" , { ? any char except '"' and '\\' ? | escape_seq } , "\"" ;
+byte_lit        = "b'" , ( ? any single ASCII char except '\'' and '\\' ? | escape_seq ) , "'" ;
+bool_lit        = "true" | "false" ;
+
+keyword         = "as" | "break" | "const" | "continue" | "else" | "enum"
+                | "extern" | "false" | "fn" | "if" | "impl" | "import"
+                | "let" | "loop" | "match" | "null" | "offsetof" | "return"
+                | "self" | "Self" | "sizeof" | "alignof" | "static"
+                | "struct" | "true" | "type" | "union" | "va_arg"
+                | "va_copy" | "va_end" | "va_list" | "va_start" | "while"
+                | "void" ;
+
+(* --- Translation Unit & Items --------------------------------------------- *)
+
+translation_unit = { item } , ? EOF ? ;
+
+item            = { attribute } , ( import_decl
+                                  | struct_decl
+                                  | union_decl
+                                  | enum_decl
+                                  | type_alias_decl
+                                  | const_decl
+                                  | static_decl
+                                  | impl_block
+                                  | extern_block
+                                  | function_decl ) ;
+
+attribute       = "#[" , ident , [ attr_args ] , "]" ;
+attr_args       = ( "(" , attr_arg_list , ")" )
+                | ( "=" , attr_value ) ;
+attr_arg_list   = attr_arg , { "," , attr_arg } , [ "," ] ;
+attr_arg        = ident , [ attr_args ]
+                | int_literal
+                | string_lit ;
+attr_value      = string_lit | int_literal | ident ;
+
+(* Supported standard attributes:
+ *   #[repr(C)]
+ *   #[align(N)]             -- N must be a power of 2
+ *   #[packed] | #[packed(N)]
+ *   #[local]                -- internal linkage (file scope)
+ *   #[thread_local]         -- thread-local storage
+ *   #[link("libname")]      -- linker library on extern "C" block
+ *   #[export_name = "sym"]  -- explicit symbol/link name
+ *   #[inline] | #[no_inline]
+ *)
+
+import_decl     = "import" , string_lit , ";" ;
+
+(* --- Generics ------------------------------------------------------------- *)
+
+generic_params  = "<" , [ generic_param , { "," , generic_param } , [ "," ] ] , ">" ;
+generic_param   = const_generic_param | type_generic_param ;
+type_generic_param  = ident ;
+const_generic_param = "const" , ident , ":" , type ;
+
+generic_args    = "<" , [ generic_arg , { "," , generic_arg } , [ "," ] ] , ">" ;
+generic_arg     = const_arg_expr | type ;
+                  (* Disambiguation: types start with type keywords, '*',
+                   * 'const', '[', 'fn', 'extern', '(', or type identifier;
+                   * literals, unary '-', and '{ expr }' parse as const args. *)
+
+turbofish       = "::" , generic_args ;
+
+(* --- Aggregate & Nominal Declarations ------------------------------------- *)
+
+struct_decl     = "struct" , ident , [ generic_params ] , "{" ,
+                  [ field_decl , { "," , field_decl } , [ "," ] ] , "}" ;
+
+union_decl      = "union" , ident , [ generic_params ] , "{" ,
+                  field_decl , { "," , field_decl } , [ "," ] , "}" ;
+
+field_decl      = { attribute } , ident , ":" , type ;
+
+enum_decl       = "enum" , ident , ":" , int_type , "{" ,
+                  enum_variant , { "," , enum_variant } , [ "," ] , "}" ;
+
+enum_variant    = ident , [ "=" , expr ] ;
+
+type_alias_decl = "type" , ident , [ generic_params ] , "=" , type , ";" ;
+
+(* --- Constants & Globals -------------------------------------------------- *)
+
+const_decl      = "const" , ident , ":" , type , "=" , expr , ";" ;
+
+static_decl     = "static" , ident , ":" , type , "=" , expr , ";" ;
+
+(* --- Extern Blocks & Functions -------------------------------------------- *)
+
+abi_spec        = "extern" , string_lit ;  (* currently "C" *)
+
+extern_block    = abi_spec , "{" , { extern_item } , "}" ;
+extern_item     = { attribute } , ( extern_static_decl | extern_fn_decl ) ;
+extern_static_decl = "extern" , "static" , ident , ":" , type , ";" ;
+extern_fn_decl  = "fn" , ident , "(" , [ param_list_variadic ] , ")" ,
+                  [ "->" , type ] , ";" ;
+
+function_decl   = [ abi_spec ] , "fn" , ident , [ generic_params ] ,
+                  "(" , [ param_list_variadic ] , ")" ,
+                  [ "->" , type ] , block_expr ;
+
+param_list_variadic = param_list , [ "," , "..." ]
+                    | "..." ;
+param_list      = param , { "," , param } , [ "," ] ;
+param           = ident , ":" , type ;
+
+(* --- Impl Blocks (structs only) ------------------------------------------- *)
+
+impl_block      = "impl" , [ generic_params ] , path_type , "{" ,
+                  { { attribute } , method_decl } , "}" ;
+
+method_decl     = "fn" , ident , [ generic_params ] ,
+                  "(" , [ method_params ] , ")" ,
+                  [ "->" , type ] , block_expr ;
+
+method_params   = receiver , [ "," , [ param_list_variadic ] ]
+                | param_list_variadic ;
+receiver        = "self"
+                | "*" , "self" ;
+                  (* '&self' and 'const *self' are intentionally disallowed *)
+
+(* --- Types ---------------------------------------------------------------- *)
+
+type            = const_ptr_type
+                | ptr_type
+                | array_type
+                | fn_ptr_type
+                | unit_type
+                | prim_type
+                | path_type ;
+
+const_ptr_type  = "const" , "*" , type ;
+ptr_type        = "*" , type ;
+array_type      = "[" , type , ";" , expr , "]" ;
+fn_ptr_type     = [ abi_spec ] , "fn" , "(" , [ fn_ptr_params ] , ")" ,
+                  [ "->" , type ] ;
+fn_ptr_params   = type , { "," , type } , [ "," ] , [ "..." ]
+                | "..." ;
+unit_type       = "(" , ")" ;
+
+prim_type       = int_type | "f32" | "f64" | "bool" | "void" | "va_list" | "Self" ;
+int_type        = "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" ;
+
+path_type       = ident , [ generic_args ] , { "::" , ident , [ generic_args ] } ;
+
+(* --- Statements ----------------------------------------------------------- *)
+
+block_expr      = "{" , { stmt } , [ expr ] , "}" ;
+
+stmt            = let_stmt
+                | return_stmt
+                | break_stmt
+                | continue_stmt
+                | empty_stmt
+                | item_stmt
+                | expr_stmt ;
+
+let_stmt        = "let" , ( "_" | ident ) , [ ":" , type ] , [ "=" , expr ] , ";" ;
+return_stmt     = "return" , [ expr ] , ";" ;
+break_stmt      = "break" , [ expr ] , ";" ;
+continue_stmt   = "continue" , ";" ;
+empty_stmt      = ";" ;
+item_stmt       = const_decl ;  (* local compile-time constants allowed inside blocks *)
+expr_stmt       = expr , ";"
+                | block_like_expr ;  (* if / while / loop / match / block without required ';' *)
+
+block_like_expr = if_expr | while_expr | loop_expr | match_expr | block_expr ;
+
+(* --- Expressions (precedence low -> high) --------------------------------- *)
+
+expr            = assign_expr ;
+
+assign_expr     = logical_or_expr , [ assign_op , assign_expr ] ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+logical_or_expr = logical_and_expr , { "||" , logical_and_expr } ;
+logical_and_expr = cmp_expr , { "&&" , cmp_expr } ;
+
+cmp_expr        = bitor_expr , [ cmp_op , bitor_expr ] ;
+cmp_op          = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+bitor_expr      = bitxor_expr , { "|" , bitxor_expr } ;
+bitxor_expr     = bitand_expr , { "^" , bitand_expr } ;
+bitand_expr     = shift_expr , { "&" , shift_expr } ;
+shift_expr      = add_expr , { ( "<<" | ">>" ) , add_expr } ;
+add_expr        = mul_expr , { ( "+" | "-" ) , mul_expr } ;
+mul_expr        = cast_expr , { ( "*" | "/" | "%" ) , cast_expr } ;
+
+cast_expr       = unary_expr , { "as" , type } ;
+
+unary_expr      = ( "-" | "!" | "*" | "&" ) , unary_expr
+                | postfix_expr ;
+
+postfix_expr    = primary_expr , { postfix_op } ;
+postfix_op      = "." , ident , [ turbofish ] , [ call_args ]
+                | "->" , ident , [ turbofish ] , [ call_args ]
+                | "[" , expr , "]"
+                | call_args ;
+
+call_args       = "(" , [ expr , { "," , expr } , [ "," ] ] , ")" ;
+
+primary_expr    = int_literal
+                | float_literal
+                | bool_lit
+                | byte_lit
+                | c_string_lit
+                | null_expr
+                | sizeof_expr
+                | alignof_expr
+                | offsetof_expr
+                | va_start_expr
+                | va_arg_expr
+                | va_copy_expr
+                | va_end_expr
+                | array_expr
+                | if_expr
+                | while_expr
+                | loop_expr
+                | match_expr
+                | block_expr
+                | "(" , [ expr ] , ")"
+                | path_or_struct_expr ;
+
+null_expr       = "null" , [ turbofish , "(" , ")" | "(" , ")" ] ;
+sizeof_expr     = "sizeof" , "(" , ( type | expr ) , ")" ;
+alignof_expr    = "alignof" , "(" , ( type | expr ) , ")" ;
+offsetof_expr   = "offsetof" , "(" , type , "," , ident , ")" ;
+
+va_start_expr   = "va_start" , "(" , expr , "," , expr , ")" ;
+va_arg_expr     = "va_arg" , turbofish , "(" , expr , ")" ;
+va_copy_expr    = "va_copy" , "(" , expr , "," , expr , ")" ;
+va_end_expr     = "va_end" , "(" , expr , ")" ;
+
+array_expr      = "[" , [ expr , ";" , expr
+                        | expr , { "," , expr } , [ "," ] ] , "]" ;
+
+path_or_struct_expr = path_expr , [ struct_init_body ] ;
+path_expr       = ident , [ turbofish ] , { "::" , ident , [ turbofish ] } ;
+struct_init_body = "{" , [ field_init , { "," , field_init } , [ "," ] ] , "}" ;
+field_init      = ident , ":" , expr ;
+
+if_expr         = "if" , expr , block_expr ,
+                  [ "else" , ( if_expr | block_expr ) ] ;
+
+while_expr      = "while" , expr , block_expr ;
+
+loop_expr       = "loop" , block_expr ;
+
+match_expr      = "match" , expr , "{" ,
+                  [ match_arm , { "," , match_arm } , [ "," ] ] , "}" ;
+match_arm       = pattern , "=>" , expr ;
+pattern         = single_pattern , { "|" , single_pattern } ;
+single_pattern  = "_"
+                | [ "-" ] , int_literal , [ ( "..=" | ".." ) , [ "-" ] , int_literal ]
+                | byte_lit , [ ( "..=" | ".." ) , byte_lit ]
+                | bool_lit
+                | ident , "::" , ident ;

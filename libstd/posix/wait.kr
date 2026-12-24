@@ -1,0 +1,29 @@
+// POSIX <sys/wait.h> (Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+const WNOHANG: i32 = 1;
+const WUNTRACED: i32 = 2;
+const WCONTINUED: i32 = 8;
+
+const P_ALL: i32 = 0;
+const P_PID: i32 = 1;
+const P_PGID: i32 = 2;
+
+// Macro replacements for wait status inspection
+fn w_termsig(status: i32) -> i32 { status & 0x7f }
+fn w_ifexited(status: i32) -> bool { w_termsig(status) == 0 }
+fn w_exitstatus(status: i32) -> i32 { (status & 0xff00) >> 8 }
+fn w_ifsignaled(status: i32) -> bool {
+    let s = ((status & 0x7f) + 1) as i8;
+    (s >> 1) > 0i8
+}
+fn w_ifstopped(status: i32) -> bool { (status & 0xff) == 0x7f }
+fn w_stopsig(status: i32) -> i32 { w_exitstatus(status) }
+
+#[link("c")]
+extern "C" {
+    fn wait(wstatus: *i32) -> pid_t;
+    fn waitpid(pid: pid_t, wstatus: *i32, options: i32) -> pid_t;
+    fn waitid(idtype: i32, id: id_t, infop: *void, options: i32) -> i32;
+}

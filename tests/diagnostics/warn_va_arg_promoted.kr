@@ -1,0 +1,10 @@
+// EXPECT_MODE: warning
+// EXPECT_ERR: W0333
+extern "C" fn bad_va(n: i32, ...) -> i8 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let x = va_arg::<i8>(&ap);
+    va_end(&ap);
+    x
+}
+fn main() -> i32 { 0 }

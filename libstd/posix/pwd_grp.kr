@@ -1,0 +1,43 @@
+// POSIX <pwd.h> and <grp.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+// Verified size=48, align=8
+#[repr(C)]
+struct passwd {
+    pw_name: *u8,
+    pw_passwd: *u8,
+    pw_uid: uid_t,
+    pw_gid: gid_t,
+    pw_gecos: *u8,
+    pw_dir: *u8,
+    pw_shell: *u8,
+}
+
+// Verified size=32, align=8
+#[repr(C)]
+struct group {
+    gr_name: *u8,
+    gr_passwd: *u8,
+    gr_gid: gid_t,
+    gr_mem: **u8,
+}
+
+#[link("c")]
+extern "C" {
+    fn getpwnam(name: const *u8) -> *passwd;
+    fn getpwuid(uid: uid_t) -> *passwd;
+    fn getpwnam_r(name: const *u8, pwd: *passwd, buf: *u8, buflen: usize, result: **passwd) -> i32;
+    fn getpwuid_r(uid: uid_t, pwd: *passwd, buf: *u8, buflen: usize, result: **passwd) -> i32;
+    fn setpwent();
+    fn getpwent() -> *passwd;
+    fn endpwent();
+
+    fn getgrnam(name: const *u8) -> *group;
+    fn getgrgid(gid: gid_t) -> *group;
+    fn getgrnam_r(name: const *u8, grp: *group, buf: *u8, buflen: usize, result: **group) -> i32;
+    fn getgrgid_r(gid: gid_t, grp: *group, buf: *u8, buflen: usize, result: **group) -> i32;
+    fn setgrent();
+    fn getgrent() -> *group;
+    fn endgrent();
+}

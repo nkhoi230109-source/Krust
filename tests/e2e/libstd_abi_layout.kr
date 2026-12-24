@@ -1,0 +1,68 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: abi=48/48
+
+import "std.kr";
+
+fn check_one(name: const *u8, got: usize, expected: usize) -> i32 {
+    if got != expected {
+        fprintf(stderr, c"ABI mismatch %s: got=%zu expected=%zu\n", name, got, expected);
+        return 0;
+    }
+    1
+}
+
+fn main() -> i32 {
+    let ok = 0;
+    ok += check_one(c"timespec.sz", sizeof(timespec), 16usize);
+    ok += check_one(c"timeval.sz", sizeof(timeval), 16usize);
+    ok += check_one(c"itimerspec.sz", sizeof(itimerspec), 32usize);
+    ok += check_one(c"itimerval.sz", sizeof(itimerval), 32usize);
+    ok += check_one(c"tm.sz", sizeof(tm), 56usize);
+    ok += check_one(c"tm.gmtoff", offsetof(tm, tm_gmtoff), 40usize);
+    ok += check_one(c"stat_t.sz", sizeof(stat_t), 144usize);
+    ok += check_one(c"stat_t.mode", offsetof(stat_t, st_mode), 24usize);
+    ok += check_one(c"stat_t.size", offsetof(stat_t, st_size), 48usize);
+    ok += check_one(c"stat_t.mtim", offsetof(stat_t, st_mtim), 88usize);
+    ok += check_one(c"statvfs_t.sz", sizeof(statvfs_t), 112usize);
+    ok += check_one(c"dirent.sz", sizeof(dirent), 280usize);
+    ok += check_one(c"dirent.d_name", offsetof(dirent, d_name), 19usize);
+    ok += check_one(c"flock.sz", sizeof(flock), 32usize);
+    ok += check_one(c"flock.l_start", offsetof(flock, l_start), 8usize);
+    ok += check_one(c"iovec.sz", sizeof(iovec), 16usize);
+    ok += check_one(c"pollfd.sz", sizeof(pollfd), 8usize);
+    ok += check_one(c"epoll_event.sz", sizeof(epoll_event), 12usize);
+    ok += check_one(c"epoll_event.al", alignof(epoll_event), 1usize);
+    ok += check_one(c"epoll_event.data", offsetof(epoll_event, data), 4usize);
+    ok += check_one(c"sockaddr.sz", sizeof(sockaddr), 16usize);
+    ok += check_one(c"sockaddr_storage.sz", sizeof(sockaddr_storage), 128usize);
+    ok += check_one(c"sockaddr_in.sz", sizeof(sockaddr_in), 16usize);
+    ok += check_one(c"sockaddr_in6.sz", sizeof(sockaddr_in6), 28usize);
+    ok += check_one(c"sockaddr_un.sz", sizeof(sockaddr_un), 110usize);
+    ok += check_one(c"addrinfo.sz", sizeof(addrinfo), 48usize);
+    ok += check_one(c"addrinfo.ai_addr", offsetof(addrinfo, ai_addr), 24usize);
+    ok += check_one(c"msghdr.sz", sizeof(msghdr), 56usize);
+    ok += check_one(c"msghdr.msg_flags", offsetof(msghdr, msg_flags), 48usize);
+    ok += check_one(c"cmsghdr.sz", sizeof(cmsghdr), 16usize);
+    ok += check_one(c"linger.sz", sizeof(linger), 8usize);
+    ok += check_one(c"utsname.sz", sizeof(utsname), 390usize);
+    ok += check_one(c"rlimit.sz", sizeof(rlimit), 16usize);
+    ok += check_one(c"rusage.sz", sizeof(rusage), 144usize);
+    ok += check_one(c"rusage.maxrss", offsetof(rusage, ru_maxrss), 32usize);
+    ok += check_one(c"termios.sz", sizeof(termios), 60usize);
+    ok += check_one(c"termios.ispeed", offsetof(termios, c_ispeed), 52usize);
+    ok += check_one(c"winsize.sz", sizeof(winsize), 8usize);
+    ok += check_one(c"passwd.sz", sizeof(passwd), 48usize);
+    ok += check_one(c"group.sz", sizeof(group), 32usize);
+    ok += check_one(c"sigset_t.sz", sizeof(sigset_t), 128usize);
+    ok += check_one(c"sigaction_t.sz", sizeof(sigaction_t), 152usize);
+    ok += check_one(c"sigaction_t.flags", offsetof(sigaction_t, sa_flags), 136usize);
+    ok += check_one(c"stack_t.sz", sizeof(stack_t), 24usize);
+    ok += check_one(c"fd_set.sz", sizeof(fd_set), 128usize);
+    ok += check_one(c"pthread_mutex_t.sz", sizeof(pthread_mutex_t), 40usize);
+    ok += check_one(c"pthread_cond_t.sz", sizeof(pthread_cond_t), 48usize);
+    ok += check_one(c"jmp_buf.sz", sizeof(jmp_buf), 200usize);
+    printf(c"abi=%d/48\n", ok);
+    if ok == 48 { return 0; }
+    1
+}

@@ -1,0 +1,6 @@
+unit_tests 7 0.00153225
+e2e_tests 6 0.214067
+diagnostic_tests 9 0.0128026
+llvm_ir_tests 8 0.00633662
+examples_smoke 8 0.079935
+---

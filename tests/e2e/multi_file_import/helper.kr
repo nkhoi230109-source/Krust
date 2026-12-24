@@ -1,0 +1,17 @@
+const MAGIC: i32 = 40;
+
+#[local]
+static g_secret: i32 = 999;
+
+struct Vec2 {
+    x: i32,
+    y: i32,
+}
+
+impl Vec2 {
+    fn sum(self) -> i32 { self.x + self.y }
+}
+
+fn add_magic(x: i32) -> i32 {
+    x + MAGIC
+}

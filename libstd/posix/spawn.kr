@@ -1,0 +1,49 @@
+// POSIX <spawn.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "../libc/signal.kr";
+
+const POSIX_SPAWN_RESETIDS: i16 = 1i16;
+const POSIX_SPAWN_SETPGROUP: i16 = 2i16;
+const POSIX_SPAWN_SETSIGDEF: i16 = 4i16;
+const POSIX_SPAWN_SETSIGMASK: i16 = 8i16;
+const POSIX_SPAWN_SETSCHEDPARAM: i16 = 16i16;
+
+// Verified size=80, align=8
+#[repr(C)]
+struct posix_spawn_file_actions_t {
+    _raw: [u64; 10],
+}
+
+// Verified size=336, align=8
+#[repr(C)]
+struct posix_spawnattr_t {
+    _raw: [u64; 42],
+}
+
+#[link("c")]
+extern "C" {
+    fn posix_spawn(pid: *pid_t, path: const *u8,
+                   file_actions: const *posix_spawn_file_actions_t,
+                   attrp: const *posix_spawnattr_t,
+                   argv: const *const *u8, envp: const *const *u8) -> i32;
+    fn posix_spawnp(pid: *pid_t, file: const *u8,
+                    file_actions: const *posix_spawn_file_actions_t,
+                    attrp: const *posix_spawnattr_t,
+                    argv: const *const *u8, envp: const *const *u8) -> i32;
+
+    fn posix_spawn_file_actions_init(file_actions: *posix_spawn_file_actions_t) -> i32;
+    fn posix_spawn_file_actions_destroy(file_actions: *posix_spawn_file_actions_t) -> i32;
+    fn posix_spawn_file_actions_addclose(file_actions: *posix_spawn_file_actions_t, fd: i32) -> i32;
+    fn posix_spawn_file_actions_adddup2(file_actions: *posix_spawn_file_actions_t, fd: i32, newfd: i32) -> i32;
+    fn posix_spawn_file_actions_addopen(file_actions: *posix_spawn_file_actions_t, fd: i32,
+                                        path: const *u8, oflag: i32, mode: mode_t) -> i32;
+
+    fn posix_spawnattr_init(attr: *posix_spawnattr_t) -> i32;
+    fn posix_spawnattr_destroy(attr: *posix_spawnattr_t) -> i32;
+    fn posix_spawnattr_setflags(attr: *posix_spawnattr_t, flags: i16) -> i32;
+    fn posix_spawnattr_getflags(attr: const *posix_spawnattr_t, flags: *i16) -> i32;
+    fn posix_spawnattr_setpgroup(attr: *posix_spawnattr_t, pgroup: pid_t) -> i32;
+    fn posix_spawnattr_setsigmask(attr: *posix_spawnattr_t, sigmask: const *sigset_t) -> i32;
+    fn posix_spawnattr_setsigdefault(attr: *posix_spawnattr_t, sigdefault: const *sigset_t) -> i32;
+}

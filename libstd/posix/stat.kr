@@ -1,0 +1,100 @@
+// POSIX <sys/stat.h> and <sys/statvfs.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "../libc/time.kr";
+
+const S_IFMT: mode_t = 61440u32;
+const S_IFSOCK: mode_t = 49152u32;
+const S_IFLNK: mode_t = 40960u32;
+const S_IFREG: mode_t = 32768u32;
+const S_IFBLK: mode_t = 24576u32;
+const S_IFDIR: mode_t = 16384u32;
+const S_IFCHR: mode_t = 8192u32;
+const S_IFIFO: mode_t = 4096u32;
+
+const S_ISUID: mode_t = 2048u32;
+const S_ISGID: mode_t = 1024u32;
+const S_ISVTX: mode_t = 512u32;
+const S_IRWXU: mode_t = 448u32;
+const S_IRUSR: mode_t = 256u32;
+const S_IWUSR: mode_t = 128u32;
+const S_IXUSR: mode_t = 64u32;
+const S_IRWXG: mode_t = 56u32;
+const S_IRGRP: mode_t = 32u32;
+const S_IWGRP: mode_t = 16u32;
+const S_IXGRP: mode_t = 8u32;
+const S_IRWXO: mode_t = 7u32;
+const S_IROTH: mode_t = 4u32;
+const S_IWOTH: mode_t = 2u32;
+const S_IXOTH: mode_t = 1u32;
+
+const UTIME_NOW: i64 = 1073741823i64;
+const UTIME_OMIT: i64 = 1073741822i64;
+
+// Verified size=144, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct stat_t {
+    st_dev: dev_t,
+    st_ino: ino_t,
+    st_nlink: nlink_t,
+    st_mode: mode_t,
+    st_uid: uid_t,
+    st_gid: gid_t,
+    __pad0: i32,
+    st_rdev: dev_t,
+    st_size: off_t,
+    st_blksize: blksize_t,
+    st_blocks: blkcnt_t,
+    st_atim: timespec,
+    st_mtim: timespec,
+    st_ctim: timespec,
+    __glibc_reserved: [i64; 3],
+}
+
+// Verified size=112, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct statvfs_t {
+    f_bsize: u64,
+    f_frsize: u64,
+    f_blocks: fsblkcnt_t,
+    f_bfree: fsblkcnt_t,
+    f_bavail: fsblkcnt_t,
+    f_files: fsfilcnt_t,
+    f_ffree: fsfilcnt_t,
+    f_favail: fsfilcnt_t,
+    f_fsid: u64,
+    f_flag: u64,
+    f_namemax: u64,
+    __f_spare: [i32; 6],
+}
+
+// Macro replacements for file mode checks
+fn s_isreg(m: mode_t) -> bool { (m & S_IFMT) == S_IFREG }
+fn s_isdir(m: mode_t) -> bool { (m & S_IFMT) == S_IFDIR }
+fn s_ischr(m: mode_t) -> bool { (m & S_IFMT) == S_IFCHR }
+fn s_isblk(m: mode_t) -> bool { (m & S_IFMT) == S_IFBLK }
+fn s_isfifo(m: mode_t) -> bool { (m & S_IFMT) == S_IFIFO }
+fn s_islnk(m: mode_t) -> bool { (m & S_IFMT) == S_IFLNK }
+fn s_issock(m: mode_t) -> bool { (m & S_IFMT) == S_IFSOCK }
+
+#[link("c")]
+extern "C" {
+    fn stat(pathname: const *u8, statbuf: *stat_t) -> i32;
+    fn fstat(fd: i32, statbuf: *stat_t) -> i32;
+    fn lstat(pathname: const *u8, statbuf: *stat_t) -> i32;
+    fn fstatat(dirfd: i32, pathname: const *u8, statbuf: *stat_t, flags: i32) -> i32;
+    fn mkdir(pathname: const *u8, mode: mode_t) -> i32;
+    fn mkdirat(dirfd: i32, pathname: const *u8, mode: mode_t) -> i32;
+    fn mkfifo(pathname: const *u8, mode: mode_t) -> i32;
+    fn mkfifoat(dirfd: i32, pathname: const *u8, mode: mode_t) -> i32;
+    fn mknod(pathname: const *u8, mode: mode_t, dev: dev_t) -> i32;
+    fn mknodat(dirfd: i32, pathname: const *u8, mode: mode_t, dev: dev_t) -> i32;
+    fn chmod(pathname: const *u8, mode: mode_t) -> i32;
+    fn fchmod(fd: i32, mode: mode_t) -> i32;
+    fn fchmodat(dirfd: i32, pathname: const *u8, mode: mode_t, flags: i32) -> i32;
+    fn umask(mask: mode_t) -> mode_t;
+    fn utimensat(dirfd: i32, pathname: const *u8, times: const *timespec, flags: i32) -> i32;
+    fn futimens(fd: i32, times: const *timespec) -> i32;
+    fn statvfs(path: const *u8, buf: *statvfs_t) -> i32;
+    fn fstatvfs(fd: i32, buf: *statvfs_t) -> i32;
+}

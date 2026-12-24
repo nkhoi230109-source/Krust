@@ -1,0 +1,18 @@
+// KRUST_FLAGS: -O0
+// CHECK: call void @llvm.va_start.p0(
+// CHECK: call void @llvm.va_copy.p0(
+// CHECK: call void @llvm.va_end.p0(
+// CHECK: vaarg.in_reg
+
+extern "C" fn read_one(n: i32, ...) -> i32 {
+    let ap: va_list;
+    let cp: va_list;
+    va_start(&ap, n);
+    va_copy(&cp, &ap);
+    let v = va_arg::<i32>(&cp);
+    va_end(&cp);
+    va_end(&ap);
+    v
+}
+
+fn main() -> i32 { read_one(1, 7) }

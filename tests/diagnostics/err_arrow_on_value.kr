@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0311
+struct S { x: i32 }
+fn f(s: S) -> i32 {
+    s->x
+}
+fn main() -> i32 { 0 }

@@ -1,0 +1,242 @@
+// POSIX <sys/socket.h>, <sys/un.h>, <netinet/in.h>, <netinet/tcp.h>, <arpa/inet.h>, <netdb.h>
+// Verified on Linux x86_64 glibc
+
+import "../libc/types.kr";
+import "uio.kr";
+
+const AF_UNSPEC: i32 = 0;
+const AF_UNIX: i32 = 1;
+const AF_LOCAL: i32 = 1;
+const AF_INET: i32 = 2;
+const AF_INET6: i32 = 10;
+const AF_NETLINK: i32 = 16;
+const AF_PACKET: i32 = 17;
+
+const PF_UNSPEC: i32 = 0;
+const PF_UNIX: i32 = 1;
+const PF_INET: i32 = 2;
+const PF_INET6: i32 = 10;
+
+const SOCK_STREAM: i32 = 1;
+const SOCK_DGRAM: i32 = 2;
+const SOCK_RAW: i32 = 3;
+const SOCK_RDM: i32 = 4;
+const SOCK_SEQPACKET: i32 = 5;
+const SOCK_NONBLOCK: i32 = 2048;
+const SOCK_CLOEXEC: i32 = 524288;
+
+const IPPROTO_IP: i32 = 0;
+const IPPROTO_ICMP: i32 = 1;
+const IPPROTO_TCP: i32 = 6;
+const IPPROTO_UDP: i32 = 17;
+const IPPROTO_IPV6: i32 = 41;
+const IPPROTO_ICMPV6: i32 = 58;
+const IPPROTO_RAW: i32 = 255;
+
+const SOL_SOCKET: i32 = 1;
+const SO_DEBUG: i32 = 1;
+const SO_REUSEADDR: i32 = 2;
+const SO_TYPE: i32 = 3;
+const SO_ERROR: i32 = 4;
+const SO_DONTROUTE: i32 = 5;
+const SO_BROADCAST: i32 = 6;
+const SO_SNDBUF: i32 = 7;
+const SO_RCVBUF: i32 = 8;
+const SO_KEEPALIVE: i32 = 9;
+const SO_OOBINLINE: i32 = 10;
+const SO_LINGER: i32 = 13;
+const SO_REUSEPORT: i32 = 15;
+const SO_PEERCRED: i32 = 17;
+const SO_RCVLOWAT: i32 = 18;
+const SO_SNDLOWAT: i32 = 19;
+const SO_RCVTIMEO: i32 = 20;
+const SO_SNDTIMEO: i32 = 21;
+
+const TCP_NODELAY: i32 = 1;
+const TCP_MAXSEG: i32 = 2;
+const TCP_CORK: i32 = 3;
+const TCP_KEEPIDLE: i32 = 4;
+const TCP_KEEPINTVL: i32 = 5;
+const TCP_KEEPCNT: i32 = 6;
+const TCP_QUICKACK: i32 = 12;
+const TCP_FASTOPEN: i32 = 23;
+
+const MSG_OOB: i32 = 1;
+const MSG_PEEK: i32 = 2;
+const MSG_DONTROUTE: i32 = 4;
+const MSG_TRUNC: i32 = 32;
+const MSG_DONTWAIT: i32 = 64;
+const MSG_EOR: i32 = 128;
+const MSG_WAITALL: i32 = 256;
+const MSG_NOSIGNAL: i32 = 16384;
+const MSG_CMSG_CLOEXEC: i32 = 1073741824;
+
+const SHUT_RD: i32 = 0;
+const SHUT_WR: i32 = 1;
+const SHUT_RDWR: i32 = 2;
+
+const AI_PASSIVE: i32 = 1;
+const AI_CANONNAME: i32 = 2;
+const AI_NUMERICHOST: i32 = 4;
+const AI_ADDRCONFIG: i32 = 32;
+const AI_NUMERICSERV: i32 = 1024;
+
+const NI_NUMERICHOST: i32 = 1;
+const NI_NUMERICSERV: i32 = 2;
+const NI_NOFQDN: i32 = 4;
+const NI_NAMEREQD: i32 = 8;
+const NI_DGRAM: i32 = 16;
+
+const EAI_BADFLAGS: i32 = -1;
+const EAI_NONAME: i32 = -2;
+const EAI_AGAIN: i32 = -3;
+const EAI_FAIL: i32 = -4;
+const EAI_FAMILY: i32 = -6;
+const EAI_SOCKTYPE: i32 = -7;
+const EAI_SERVICE: i32 = -8;
+const EAI_MEMORY: i32 = -10;
+const EAI_SYSTEM: i32 = -11;
+const EAI_OVERFLOW: i32 = -12;
+
+const INADDR_ANY: in_addr_t = 0u32;
+const INADDR_LOOPBACK: in_addr_t = 2130706433u32;
+const INADDR_BROADCAST: in_addr_t = 4294967295u32;
+const INADDR_NONE: in_addr_t = 4294967295u32;
+const INET_ADDRSTRLEN: usize = 16usize;
+const INET6_ADDRSTRLEN: usize = 46usize;
+
+// Verified size=16, align=2
+#[repr(C)]
+struct sockaddr {
+    sa_family: sa_family_t,
+    sa_data: [u8; 14],
+}
+
+// Verified size=128, align=8
+#[repr(C)]
+#[align(8)]
+struct sockaddr_storage {
+    ss_family: sa_family_t,
+    __ss_padding: [u8; 118],
+    __ss_align: u64,
+}
+
+// Verified size=4, align=4
+#[repr(C)]
+struct in_addr {
+    s_addr: in_addr_t,
+}
+
+// Verified size=16, align=4
+#[repr(C)]
+struct sockaddr_in {
+    sin_family: sa_family_t,
+    sin_port: in_port_t,
+    sin_addr: in_addr,
+    sin_zero: [u8; 8],
+}
+
+// Verified size=16, align=4
+#[repr(C)]
+#[align(4)]
+struct in6_addr {
+    s6_addr: [u8; 16],
+}
+
+// Verified size=28, align=4
+#[repr(C)]
+struct sockaddr_in6 {
+    sin6_family: sa_family_t,
+    sin6_port: in_port_t,
+    sin6_flowinfo: u32,
+    sin6_addr: in6_addr,
+    sin6_scope_id: u32,
+}
+
+// Verified size=110, align=2
+#[repr(C)]
+struct sockaddr_un {
+    sun_family: sa_family_t,
+    sun_path: [u8; 108],
+}
+
+// Verified size=48, align=8
+#[repr(C)]
+struct addrinfo {
+    ai_flags: i32,
+    ai_family: i32,
+    ai_socktype: i32,
+    ai_protocol: i32,
+    ai_addrlen: socklen_t,
+    ai_addr: *sockaddr,
+    ai_canonname: *u8,
+    ai_next: *addrinfo,
+}
+
+// Verified size=56, align=8
+#[repr(C)]
+struct msghdr {
+    msg_name: *void,
+    msg_namelen: socklen_t,
+    msg_iov: *iovec,
+    msg_iovlen: usize,
+    msg_control: *void,
+    msg_controllen: usize,
+    msg_flags: i32,
+}
+
+// Verified size=16, align=8
+#[repr(C)]
+struct cmsghdr {
+    cmsg_len: usize,
+    cmsg_level: i32,
+    cmsg_type: i32,
+}
+
+// Verified size=8, align=4
+#[repr(C)]
+struct linger {
+    l_onoff: i32,
+    l_linger: i32,
+}
+
+#[link("c")]
+extern "C" {
+    fn socket(domain: i32, socktype: i32, protocol: i32) -> i32;
+    fn socketpair(domain: i32, socktype: i32, protocol: i32, sv: *i32) -> i32;
+    fn bind(sockfd: i32, addr: const *sockaddr, addrlen: socklen_t) -> i32;
+    fn listen(sockfd: i32, backlog: i32) -> i32;
+    fn accept(sockfd: i32, addr: *sockaddr, addrlen: *socklen_t) -> i32;
+    fn accept4(sockfd: i32, addr: *sockaddr, addrlen: *socklen_t, flags: i32) -> i32;
+    fn connect(sockfd: i32, addr: const *sockaddr, addrlen: socklen_t) -> i32;
+    fn send(sockfd: i32, buf: const *void, len: usize, flags: i32) -> ssize_t;
+    fn recv(sockfd: i32, buf: *void, len: usize, flags: i32) -> ssize_t;
+    fn sendto(sockfd: i32, buf: const *void, len: usize, flags: i32,
+              dest_addr: const *sockaddr, addrlen: socklen_t) -> ssize_t;
+    fn recvfrom(sockfd: i32, buf: *void, len: usize, flags: i32,
+                src_addr: *sockaddr, addrlen: *socklen_t) -> ssize_t;
+    fn sendmsg(sockfd: i32, msg: const *msghdr, flags: i32) -> ssize_t;
+    fn recvmsg(sockfd: i32, msg: *msghdr, flags: i32) -> ssize_t;
+    fn shutdown(sockfd: i32, how: i32) -> i32;
+    fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: *void, optlen: *socklen_t) -> i32;
+    fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: const *void, optlen: socklen_t) -> i32;
+    fn getsockname(sockfd: i32, addr: *sockaddr, addrlen: *socklen_t) -> i32;
+    fn getpeername(sockfd: i32, addr: *sockaddr, addrlen: *socklen_t) -> i32;
+
+    fn getaddrinfo(node: const *u8, service: const *u8, hints: const *addrinfo, res: **addrinfo) -> i32;
+    fn freeaddrinfo(res: *addrinfo);
+    fn gai_strerror(errcode: i32) -> const *u8;
+    fn getnameinfo(addr: const *sockaddr, addrlen: socklen_t,
+                   host: *u8, hostlen: socklen_t,
+                   serv: *u8, servlen: socklen_t, flags: i32) -> i32;
+
+    fn inet_pton(af: i32, src: const *u8, dst: *void) -> i32;
+    fn inet_ntop(af: i32, src: const *void, dst: *u8, size: socklen_t) -> const *u8;
+    fn inet_addr(cp: const *u8) -> in_addr_t;
+    fn inet_ntoa(addr: in_addr) -> *u8;
+
+    fn htons(hostshort: u16) -> u16;
+    fn ntohs(netshort: u16) -> u16;
+    fn htonl(hostlong: u32) -> u32;
+    fn ntohl(netlong: u32) -> u32;
+}

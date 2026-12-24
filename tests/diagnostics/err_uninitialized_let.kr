@@ -1,0 +1,5 @@
+// EXPECT_ERR: E0325
+fn main() -> i32 {
+    let x;
+    0
+}

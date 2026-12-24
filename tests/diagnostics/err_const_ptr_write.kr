@@ -1,0 +1,9 @@
+// EXPECT_ERR: E0313
+struct S { x: i32 }
+impl S {
+    fn mutate(*self) { self->x = 2; }
+}
+fn f(p: const *S) {
+    p->x = 1;
+}
+fn main() -> i32 { 0 }

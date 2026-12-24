@@ -1,0 +1,9 @@
+// EXPECT_ERR: E0335
+enum Color: i32 { Red = 0, Green, Blue }
+fn f(c: Color) -> i32 {
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    }
+}
+fn main() -> i32 { 0 }

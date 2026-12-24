@@ -1,0 +1,79 @@
+// POSIX <fcntl.h> and <sys/file.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+const O_RDONLY: i32 = 0;
+const O_WRONLY: i32 = 1;
+const O_RDWR: i32 = 2;
+const O_CREAT: i32 = 64;
+const O_EXCL: i32 = 128;
+const O_NOCTTY: i32 = 256;
+const O_TRUNC: i32 = 512;
+const O_APPEND: i32 = 1024;
+const O_NONBLOCK: i32 = 2048;
+const O_DSYNC: i32 = 4096;
+const O_SYNC: i32 = 1052672;
+const O_DIRECT: i32 = 16384;
+const O_LARGEFILE: i32 = 0;
+const O_DIRECTORY: i32 = 65536;
+const O_NOFOLLOW: i32 = 131072;
+const O_NOATIME: i32 = 262144;
+const O_CLOEXEC: i32 = 524288;
+const O_PATH: i32 = 2097152;
+const O_TMPFILE: i32 = 4259840;
+
+const F_DUPFD: i32 = 0;
+const F_GETFD: i32 = 1;
+const F_SETFD: i32 = 2;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const F_GETLK: i32 = 5;
+const F_SETLK: i32 = 6;
+const F_SETLKW: i32 = 7;
+const F_SETOWN: i32 = 8;
+const F_GETOWN: i32 = 9;
+const F_DUPFD_CLOEXEC: i32 = 1030;
+const FD_CLOEXEC: i32 = 1;
+
+const F_RDLCK: i16 = 0i16;
+const F_WRLCK: i16 = 1i16;
+const F_UNLCK: i16 = 2i16;
+
+const AT_FDCWD: i32 = -100;
+const AT_SYMLINK_NOFOLLOW: i32 = 256;
+const AT_REMOVEDIR: i32 = 512;
+const AT_SYMLINK_FOLLOW: i32 = 1024;
+const AT_EACCESS: i32 = 512;
+
+const LOCK_SH: i32 = 1;
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
+const LOCK_UN: i32 = 8;
+
+const POSIX_FADV_NORMAL: i32 = 0;
+const POSIX_FADV_RANDOM: i32 = 1;
+const POSIX_FADV_SEQUENTIAL: i32 = 2;
+const POSIX_FADV_WILLNEED: i32 = 3;
+const POSIX_FADV_DONTNEED: i32 = 4;
+const POSIX_FADV_NOREUSE: i32 = 5;
+
+// Verified size=32, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct flock {
+    l_type: i16,
+    l_whence: i16,
+    l_start: off_t,
+    l_len: off_t,
+    l_pid: pid_t,
+}
+
+#[link("c")]
+extern "C" {
+    fn open(pathname: const *u8, flags: i32, ...) -> i32;
+    fn openat(dirfd: i32, pathname: const *u8, flags: i32, ...) -> i32;
+    fn creat(pathname: const *u8, mode: mode_t) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn posix_fadvise(fd: i32, offset: off_t, len: off_t, advice: i32) -> i32;
+    fn posix_fallocate(fd: i32, offset: off_t, len: off_t) -> i32;
+}

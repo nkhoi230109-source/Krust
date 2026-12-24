@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0324
+union U { a: i32, b: u64 }
+fn main() -> i32 {
+    let u = U { a: 1, b: 2u64 };
+    0
+}

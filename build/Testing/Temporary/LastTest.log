@@ -1,0 +1,155 @@
+Start testing: Dec 24 16:32 +07
+----------------------------------------------------------
+1/5 Testing: unit_tests
+1/5 Test: unit_tests
+Command: "/var/home/nkhoi/Projects/Krust/build/krust_unit_tests"
+Directory: /var/home/nkhoi/Projects/Krust/build
+"unit_tests" start time: Dec 24 16:32 +07
+Output:
+----------------------------------------------------------
+[PASS] lexer_keywords_and_punctuators
+[PASS] lexer_numbers_bases_and_suffixes
+[PASS] lexer_cstrings_bytes_and_escapes
+[PASS] lexer_nested_comments
+[PASS] lexer_error_unterminated_string
+[PASS] parser_nested_generics_and_const_ptr
+[PASS] parser_rejects_invalid_receivers
+[PASS] parser_ast_visitor_and_printer
+[PASS] parser_chained_cmp_rejected
+[PASS] layout_repr_c_padding_and_align
+[PASS] layout_va_list_targets
+[PASS] sema_rejects_recursive_struct
+[PASS] sema_allows_self_referential_ptr_struct
+[PASS] sema_rejects_impl_on_union_and_enum
+[PASS] sema_rejects_const_ptr_write_and_wrong_dot_arrow
+[PASS] sema_rejects_behavioral_inference_in_generic
+[PASS] unifier_local_int_and_const_ptr_coercion
+[PASS] unifier_occurs_check
+[PASS] consteval_enum_autoincrement_and_sizeof
+[PASS] abi_sysv_x86_64_classification
+[PASS] codegen_verifies_ir_and_optimizes
+
+Unit test summary: 21 passed, 0 failed.
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"unit_tests" end time: Dec 24 16:32 +07
+"unit_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/5 Testing: e2e_tests
+2/5 Test: e2e_tests
+Command: "/usr/bin/python3.15" "/var/home/nkhoi/Projects/Krust/tests/e2e/run_e2e.py" "--krustc" "/var/home/nkhoi/Projects/Krust/build/krustc" "--root" "/var/home/nkhoi/Projects/Krust" "--suite" "e2e"
+Directory: /var/home/nkhoi/Projects/Krust/build
+"e2e_tests" start time: Dec 24 16:32 +07
+Output:
+----------------------------------------------------------
+[PASS] tests/e2e/c_abi_interop.kr [-O0]
+[PASS] tests/e2e/c_abi_interop.kr [-O2]
+[PASS] tests/e2e/control_flow_and_match.kr [-O0]
+[PASS] tests/e2e/control_flow_and_match.kr [-O2]
+[PASS] tests/e2e/design_demo.kr [-O0]
+[PASS] tests/e2e/design_demo.kr [-O2]
+[PASS] tests/e2e/generics_and_impl.kr [-O0]
+[PASS] tests/e2e/generics_and_impl.kr [-O2]
+[PASS] tests/e2e/libstd_abi_layout.kr [-O0]
+[PASS] tests/e2e/libstd_abi_layout.kr [-O2]
+[PASS] tests/e2e/libstd_full_libc.kr [-O0]
+[PASS] tests/e2e/libstd_full_libc.kr [-O2]
+[PASS] tests/e2e/libstd_full_posix.kr [-O0]
+[PASS] tests/e2e/libstd_full_posix.kr [-O2]
+[PASS] tests/e2e/libstd_umbrella.kr [-O0]
+[PASS] tests/e2e/libstd_umbrella.kr [-O2]
+[PASS] tests/e2e/pointers_and_arrays.kr [-O0]
+[PASS] tests/e2e/pointers_and_arrays.kr [-O2]
+[PASS] tests/e2e/sdl3_abi_layout.kr [-O0]
+[PASS] tests/e2e/sdl3_abi_layout.kr [-O2]
+[PASS] tests/e2e/variadic_and_va_arg.kr [-O0]
+[PASS] tests/e2e/variadic_and_va_arg.kr [-O2]
+[PASS] tests/e2e/multi_file_import/main.kr [-O0]
+[PASS] tests/e2e/multi_file_import/main.kr [-O2]
+
+E2E summary: 24 passed, 0 failed.
+<end of output>
+Test time =   1.28 sec
+----------------------------------------------------------
+Test Passed.
+"e2e_tests" end time: Dec 24 16:32 +07
+"e2e_tests" time elapsed: 00:00:01
+----------------------------------------------------------
+
+3/5 Testing: diagnostic_tests
+3/5 Test: diagnostic_tests
+Command: "/usr/bin/python3.15" "/var/home/nkhoi/Projects/Krust/tests/e2e/run_e2e.py" "--krustc" "/var/home/nkhoi/Projects/Krust/build/krustc" "--root" "/var/home/nkhoi/Projects/Krust" "--suite" "diagnostics"
+Directory: /var/home/nkhoi/Projects/Krust/build
+"diagnostic_tests" start time: Dec 24 16:32 +07
+Output:
+----------------------------------------------------------
+[PASS] err_arrow_on_value.kr
+[PASS] err_behavioral_generic_op.kr
+[PASS] err_const_ptr_write.kr
+[PASS] err_dot_on_ptr.kr
+[PASS] err_impl_on_enum.kr
+[PASS] err_impl_on_union.kr
+[PASS] err_invalid_receiver_const_ptr.kr
+[PASS] err_invalid_receiver_ref.kr
+[PASS] err_non_exhaustive_match.kr
+[PASS] err_offset_void_ptr.kr
+[PASS] err_recursive_struct.kr
+[PASS] err_uninitialized_let.kr
+[PASS] err_union_two_fields.kr
+[PASS] warn_va_arg_promoted.kr
+
+Diagnostics summary: 14 passed, 0 failed.
+<end of output>
+Test time =   0.12 sec
+----------------------------------------------------------
+Test Passed.
+"diagnostic_tests" end time: Dec 24 16:32 +07
+"diagnostic_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/5 Testing: llvm_ir_tests
+4/5 Test: llvm_ir_tests
+Command: "/usr/bin/python3.15" "/var/home/nkhoi/Projects/Krust/tests/e2e/run_e2e.py" "--krustc" "/var/home/nkhoi/Projects/Krust/build/krustc" "--root" "/var/home/nkhoi/Projects/Krust" "--suite" "llvm_ir"
+Directory: /var/home/nkhoi/Projects/Krust/build
+"llvm_ir_tests" start time: Dec 24 16:32 +07
+Output:
+----------------------------------------------------------
+[PASS] linkage_and_tls.kr
+[PASS] monomorphization.kr
+[PASS] va_list_sysv.kr
+
+LLVM IR summary: 3 passed, 0 failed.
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"llvm_ir_tests" end time: Dec 24 16:32 +07
+"llvm_ir_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/5 Testing: examples_smoke
+5/5 Test: examples_smoke
+Command: "/usr/bin/python3.15" "/var/home/nkhoi/Projects/Krust/tests/e2e/run_e2e.py" "--krustc" "/var/home/nkhoi/Projects/Krust/build/krustc" "--root" "/var/home/nkhoi/Projects/Krust" "--suite" "examples"
+Directory: /var/home/nkhoi/Projects/Krust/build
+"examples_smoke" start time: Dec 24 16:32 +07
+Output:
+----------------------------------------------------------
+[PASS] bitfield_and_fam.kr -> 'fin=1 syn=1 ack=1 doff=5\npacket tag=42 payload=KRS'
+[PASS] generics_and_match.kr -> 'first=7 second=9.25 color=200'
+[PASS] posix_demo.kr -> 'bytes=128'
+[PASS] snake.kr -> ''
+[PASS] tetris.kr -> ''
+
+Examples summary: 5 passed, 0 failed.
+<end of output>
+Test time =   0.64 sec
+----------------------------------------------------------
+Test Passed.
+"examples_smoke" end time: Dec 24 16:32 +07
+"examples_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 24 16:32 +07

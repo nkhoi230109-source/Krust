@@ -1,0 +1,19 @@
+// POSIX System V IPC <sys/ipc.h> and <sys/shm.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+const IPC_CREAT: i32 = 512;
+const IPC_EXCL: i32 = 1024;
+const IPC_NOWAIT: i32 = 2048;
+const IPC_RMID: i32 = 0;
+const IPC_SET: i32 = 1;
+const IPC_STAT: i32 = 2;
+
+#[link("c")]
+extern "C" {
+    fn ftok(pathname: const *u8, proj_id: i32) -> key_t;
+    fn shmget(key: key_t, size: usize, shmflg: i32) -> i32;
+    fn shmat(shmid: i32, shmaddr: const *void, shmflg: i32) -> *void;
+    fn shmdt(shmaddr: const *void) -> i32;
+    fn shmctl(shmid: i32, cmd: i32, buf: *void) -> i32;
+}

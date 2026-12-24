@@ -1,0 +1,41 @@
+// C_HELPER: c_helpers/interop_helper.c
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: small=11,22 mixed=10,2.50 big=11,22,33,44 cb=15 exp=42
+
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+    fn c_add_small(p: SmallPair) -> SmallPair;
+    fn c_make_mixed(x: i64, y: f64) -> MixedPair;
+    fn c_sum_big(a: BigStruct, b: BigStruct) -> BigStruct;
+    fn c_call_cb(cb: extern "C" fn(i32) -> i32, x: i32) -> i32;
+    fn c_call_krust_export() -> i32;
+}
+
+#[repr(C)]
+struct SmallPair { a: i32, b: i32 }
+
+#[repr(C)]
+struct MixedPair { x: i64, y: f64 }
+
+#[repr(C)]
+struct BigStruct { v: [i64; 4] }
+
+extern "C" fn double_it(x: i32) -> i32 { x * 2 }
+
+#[export_name = "krust_exported_add"]
+extern "C" fn my_internal_add(a: i32, b: i32) -> i32 { a + b }
+
+fn main() -> i32 {
+    let s = c_add_small(SmallPair { a: 10, b: 20 });
+    let m = c_make_mixed(5i64, 2.0);
+    let b = c_sum_big(
+        BigStruct { v: [1i64, 2i64, 3i64, 4i64] },
+        BigStruct { v: [10i64, 20i64, 30i64, 40i64] },
+    );
+    let cb = c_call_cb(double_it, 7);
+    let ex = c_call_krust_export();
+    printf(c"small=%d,%d mixed=%lld,%.2f big=%lld,%lld,%lld,%lld cb=%d exp=%d\n",
+           s.a, s.b, m.x, m.y, b.v[0], b.v[1], b.v[2], b.v[3], cb, ex);
+    0
+}

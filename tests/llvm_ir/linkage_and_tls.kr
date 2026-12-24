@@ -1,0 +1,25 @@
+// CHECK: @g_pub = global i64 0, align 8
+// CHECK: @g_priv = internal global i32 0, align 4
+// CHECK: @g_tls = internal thread_local global i32 0, align 4
+// CHECK: @environ = external global ptr
+
+static g_pub: i64 = 0;
+
+#[local]
+static g_priv: i32 = 0;
+
+#[local]
+#[thread_local]
+static g_tls: i32 = 0;
+
+#[link("c")]
+extern "C" {
+    extern static environ: const *const *u8;
+}
+
+fn main() -> i32 {
+    g_priv = 1;
+    g_tls = 2;
+    let _ = environ;
+    0
+}

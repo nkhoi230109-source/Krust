@@ -1,0 +1,44 @@
+// POSIX <dirent.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+const DT_UNKNOWN: u8 = 0u8;
+const DT_FIFO: u8 = 1u8;
+const DT_CHR: u8 = 2u8;
+const DT_DIR: u8 = 4u8;
+const DT_BLK: u8 = 6u8;
+const DT_REG: u8 = 8u8;
+const DT_LNK: u8 = 10u8;
+const DT_SOCK: u8 = 12u8;
+
+#[repr(C)]
+struct DIR {
+    _opaque: u8,
+}
+
+// Verified size=280, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct dirent {
+    d_ino: ino_t,
+    d_off: off_t,
+    d_reclen: u16,
+    d_type: u8,
+    d_name: [u8; 256],
+}
+
+#[link("c")]
+extern "C" {
+    fn opendir(name: const *u8) -> *DIR;
+    fn fdopendir(fd: i32) -> *DIR;
+    fn readdir(dirp: *DIR) -> *dirent;
+    fn readdir_r(dirp: *DIR, entry: *dirent, result: **dirent) -> i32;
+    fn closedir(dirp: *DIR) -> i32;
+    fn rewinddir(dirp: *DIR);
+    fn telldir(dirp: *DIR) -> i64;
+    fn seekdir(dirp: *DIR, loc: i64);
+    fn dirfd(dirp: *DIR) -> i32;
+    fn alphasort(a: const **dirent, b: const **dirent) -> i32;
+    fn scandir(dirp: const *u8, namelist: ***dirent,
+               filter: extern "C" fn(const *dirent) -> i32,
+               compar: extern "C" fn(const **dirent, const **dirent) -> i32) -> i32;
+}

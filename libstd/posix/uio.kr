@@ -1,0 +1,17 @@
+// POSIX <sys/uio.h> (verified size=16, align=8 on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+#[repr(C)]
+struct iovec {
+    iov_base: *void,
+    iov_len: usize,
+}
+
+#[link("c")]
+extern "C" {
+    fn readv(fd: i32, iov: const *iovec, iovcnt: i32) -> ssize_t;
+    fn writev(fd: i32, iov: const *iovec, iovcnt: i32) -> ssize_t;
+    fn preadv(fd: i32, iov: const *iovec, iovcnt: i32, offset: off_t) -> ssize_t;
+    fn pwritev(fd: i32, iov: const *iovec, iovcnt: i32, offset: off_t) -> ssize_t;
+}

@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0208
+enum E: i32 { A = 0 }
+impl E {
+    fn f(self) -> i32 { 0 }
+}
+fn main() -> i32 { 0 }

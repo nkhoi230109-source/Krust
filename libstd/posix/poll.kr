@@ -1,0 +1,98 @@
+// POSIX <poll.h>, <sys/select.h>, and Linux <sys/epoll.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "../libc/time.kr";
+import "../libc/signal.kr";
+
+const POLLIN: i16 = 1i16;
+const POLLPRI: i16 = 2i16;
+const POLLOUT: i16 = 4i16;
+const POLLERR: i16 = 8i16;
+const POLLHUP: i16 = 16i16;
+const POLLNVAL: i16 = 32i16;
+const POLLRDNORM: i16 = 64i16;
+const POLLWRNORM: i16 = 256i16;
+
+const EPOLL_CLOEXEC: i32 = 524288;
+const EPOLL_CTL_ADD: i32 = 1;
+const EPOLL_CTL_DEL: i32 = 2;
+const EPOLL_CTL_MOD: i32 = 3;
+
+const EPOLLIN: u32 = 1u32;
+const EPOLLPRI: u32 = 2u32;
+const EPOLLOUT: u32 = 4u32;
+const EPOLLERR: u32 = 8u32;
+const EPOLLHUP: u32 = 16u32;
+const EPOLLRDHUP: u32 = 8192u32;
+const EPOLLONESHOT: u32 = 1073741824u32;
+const EPOLLET: u32 = 2147483648u32;
+
+// Verified size=8, align=4
+#[repr(C)]
+struct pollfd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+// Verified size=128, align=8 (1024 bits)
+#[repr(C)]
+struct fd_set {
+    fds_bits: [u64; 16],
+}
+
+// Verified size=12, align=1 (__attribute__((__packed__)) on x86_64!)
+#[repr(C)]
+#[packed]
+struct epoll_event {
+    events: u32,
+    data: u64,
+}
+
+// Macro replacements for fd_set manipulation
+fn fd_zero(set: *fd_set) {
+    let i: usize = 0usize;
+    while i < 16usize {
+        set->fds_bits[i] = 0u64;
+        i += 1usize;
+    }
+}
+
+fn fd_add(fd: i32, set: *fd_set) {
+    let idx = (fd as usize) / 64usize;
+    let bit = (fd as u64) & 63u64;
+    if idx < 16usize {
+        set->fds_bits[idx] |= (1u64 << bit);
+    }
+}
+
+fn fd_clr(fd: i32, set: *fd_set) {
+    let idx = (fd as usize) / 64usize;
+    let bit = (fd as u64) & 63u64;
+    if idx < 16usize {
+        set->fds_bits[idx] &= !(1u64 << bit);
+    }
+}
+
+fn fd_isset(fd: i32, set: const *fd_set) -> bool {
+    let idx = (fd as usize) / 64usize;
+    let bit = (fd as u64) & 63u64;
+    if idx >= 16usize { return false; }
+    (set->fds_bits[idx] & (1u64 << bit)) != 0u64
+}
+
+#[link("c")]
+extern "C" {
+    fn poll(fds: *pollfd, nfds: nfds_t, timeout: i32) -> i32;
+    fn ppoll(fds: *pollfd, nfds: nfds_t, tmo_p: const *timespec, sigmask: const *sigset_t) -> i32;
+    fn select(nfds: i32, readfds: *fd_set, writefds: *fd_set, exceptfds: *fd_set, timeout: *timeval) -> i32;
+    fn pselect(nfds: i32, readfds: *fd_set, writefds: *fd_set, exceptfds: *fd_set,
+               timeout: const *timespec, sigmask: const *sigset_t) -> i32;
+
+    fn epoll_create(size: i32) -> i32;
+    fn epoll_create1(flags: i32) -> i32;
+    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *epoll_event) -> i32;
+    fn epoll_wait(epfd: i32, events: *epoll_event, maxevents: i32, timeout: i32) -> i32;
+    fn epoll_pwait(epfd: i32, events: *epoll_event, maxevents: i32, timeout: i32,
+                   sigmask: const *sigset_t) -> i32;
+}

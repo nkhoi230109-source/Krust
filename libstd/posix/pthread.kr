@@ -1,0 +1,133 @@
+// POSIX <pthread.h>, <semaphore.h>, and <sched.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "../libc/time.kr";
+import "../libc/signal.kr";
+
+const PTHREAD_CREATE_JOINABLE: i32 = 0;
+const PTHREAD_CREATE_DETACHED: i32 = 1;
+const PTHREAD_MUTEX_NORMAL: i32 = 0;
+const PTHREAD_MUTEX_RECURSIVE: i32 = 1;
+const PTHREAD_MUTEX_ERRORCHECK: i32 = 2;
+const PTHREAD_MUTEX_DEFAULT: i32 = 0;
+const PTHREAD_PROCESS_PRIVATE: i32 = 0;
+const PTHREAD_PROCESS_SHARED: i32 = 1;
+
+type pthread_t = u64;
+type pthread_once_t = i32;
+type pthread_key_t = u32;
+type pthread_spinlock_t = i32;
+
+// Verified opaque ABI layouts on Linux x86_64 glibc
+#[repr(C)] struct pthread_attr_t { _raw: [u64; 7] }
+#[repr(C)] struct pthread_mutex_t { _raw: [u64; 5] }
+#[repr(C)] struct pthread_mutexattr_t { _raw: [u32; 1] }
+#[repr(C)] struct pthread_cond_t { _raw: [u64; 6] }
+#[repr(C)] struct pthread_condattr_t { _raw: [u32; 1] }
+#[repr(C)] struct pthread_rwlock_t { _raw: [u64; 7] }
+#[repr(C)] struct pthread_rwlockattr_t { _raw: [u64; 1] }
+#[repr(C)] struct pthread_barrier_t { _raw: [u64; 4] }
+#[repr(C)] struct pthread_barrierattr_t { _raw: [u32; 1] }
+#[repr(C)] struct sem_t { _raw: [u64; 4] }
+#[repr(C)] struct cpu_set_t { _raw: [u64; 16] }
+
+#[repr(C)]
+struct sched_param {
+    sched_priority: i32,
+}
+
+type ThreadStartFn = extern "C" fn(*void) -> *void;
+type ThreadDtorFn = extern "C" fn(*void);
+type ThreadOnceFn = extern "C" fn();
+
+#[link("pthread")]
+extern "C" {
+    // Thread management
+    fn pthread_create(thread: *pthread_t, attr: const *pthread_attr_t,
+                      start_routine: ThreadStartFn, arg: *void) -> i32;
+    fn pthread_join(thread: pthread_t, retval: **void) -> i32;
+    fn pthread_detach(thread: pthread_t) -> i32;
+    fn pthread_exit(retval: *void);
+    fn pthread_self() -> pthread_t;
+    fn pthread_equal(t1: pthread_t, t2: pthread_t) -> i32;
+    fn pthread_cancel(thread: pthread_t) -> i32;
+    fn pthread_kill(thread: pthread_t, sig: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: const *sigset_t, oldset: *sigset_t) -> i32;
+    fn pthread_once(once_control: *pthread_once_t, init_routine: ThreadOnceFn) -> i32;
+
+    // Attributes
+    fn pthread_attr_init(attr: *pthread_attr_t) -> i32;
+    fn pthread_attr_destroy(attr: *pthread_attr_t) -> i32;
+    fn pthread_attr_setdetachstate(attr: *pthread_attr_t, detachstate: i32) -> i32;
+    fn pthread_attr_getdetachstate(attr: const *pthread_attr_t, detachstate: *i32) -> i32;
+    fn pthread_attr_setstacksize(attr: *pthread_attr_t, stacksize: usize) -> i32;
+    fn pthread_attr_getstacksize(attr: const *pthread_attr_t, stacksize: *usize) -> i32;
+
+    // Mutex
+    fn pthread_mutex_init(mutex: *pthread_mutex_t, attr: const *pthread_mutexattr_t) -> i32;
+    fn pthread_mutex_destroy(mutex: *pthread_mutex_t) -> i32;
+    fn pthread_mutex_lock(mutex: *pthread_mutex_t) -> i32;
+    fn pthread_mutex_trylock(mutex: *pthread_mutex_t) -> i32;
+    fn pthread_mutex_timedlock(mutex: *pthread_mutex_t, abstime: const *timespec) -> i32;
+    fn pthread_mutex_unlock(mutex: *pthread_mutex_t) -> i32;
+    fn pthread_mutexattr_init(attr: *pthread_mutexattr_t) -> i32;
+    fn pthread_mutexattr_destroy(attr: *pthread_mutexattr_t) -> i32;
+    fn pthread_mutexattr_settype(attr: *pthread_mutexattr_t, kind: i32) -> i32;
+    fn pthread_mutexattr_gettype(attr: const *pthread_mutexattr_t, kind: *i32) -> i32;
+
+    // Condition variable
+    fn pthread_cond_init(cond: *pthread_cond_t, attr: const *pthread_condattr_t) -> i32;
+    fn pthread_cond_destroy(cond: *pthread_cond_t) -> i32;
+    fn pthread_cond_wait(cond: *pthread_cond_t, mutex: *pthread_mutex_t) -> i32;
+    fn pthread_cond_timedwait(cond: *pthread_cond_t, mutex: *pthread_mutex_t,
+                            abstime: const *timespec) -> i32;
+    fn pthread_cond_signal(cond: *pthread_cond_t) -> i32;
+    fn pthread_cond_broadcast(cond: *pthread_cond_t) -> i32;
+    fn pthread_condattr_init(attr: *pthread_condattr_t) -> i32;
+    fn pthread_condattr_destroy(attr: *pthread_condattr_t) -> i32;
+    fn pthread_condattr_setclock(attr: *pthread_condattr_t, clock_id: clockid_t) -> i32;
+
+    // Read-write lock
+    fn pthread_rwlock_init(rwlock: *pthread_rwlock_t, attr: const *pthread_rwlockattr_t) -> i32;
+    fn pthread_rwlock_destroy(rwlock: *pthread_rwlock_t) -> i32;
+    fn pthread_rwlock_rdlock(rwlock: *pthread_rwlock_t) -> i32;
+    fn pthread_rwlock_tryrdlock(rwlock: *pthread_rwlock_t) -> i32;
+    fn pthread_rwlock_wrlock(rwlock: *pthread_rwlock_t) -> i32;
+    fn pthread_rwlock_trywrlock(rwlock: *pthread_rwlock_t) -> i32;
+    fn pthread_rwlock_unlock(rwlock: *pthread_rwlock_t) -> i32;
+
+    // Barrier & spinlock
+    fn pthread_barrier_init(barrier: *pthread_barrier_t, attr: const *pthread_barrierattr_t, count: u32) -> i32;
+    fn pthread_barrier_destroy(barrier: *pthread_barrier_t) -> i32;
+    fn pthread_barrier_wait(barrier: *pthread_barrier_t) -> i32;
+    fn pthread_spin_init(lock: *pthread_spinlock_t, pshared: i32) -> i32;
+    fn pthread_spin_destroy(lock: *pthread_spinlock_t) -> i32;
+    fn pthread_spin_lock(lock: *pthread_spinlock_t) -> i32;
+    fn pthread_spin_trylock(lock: *pthread_spinlock_t) -> i32;
+    fn pthread_spin_unlock(lock: *pthread_spinlock_t) -> i32;
+
+    // Thread-specific keys
+    fn pthread_key_create(key: *pthread_key_t, destructor: ThreadDtorFn) -> i32;
+    fn pthread_key_delete(key: pthread_key_t) -> i32;
+    fn pthread_setspecific(key: pthread_key_t, value: const *void) -> i32;
+    fn pthread_getspecific(key: pthread_key_t) -> *void;
+
+    // POSIX semaphores
+    fn sem_init(sem: *sem_t, pshared: i32, value: u32) -> i32;
+    fn sem_destroy(sem: *sem_t) -> i32;
+    fn sem_wait(sem: *sem_t) -> i32;
+    fn sem_trywait(sem: *sem_t) -> i32;
+    fn sem_timedwait(sem: *sem_t, abs_timeout: const *timespec) -> i32;
+    fn sem_post(sem: *sem_t) -> i32;
+    fn sem_getvalue(sem: *sem_t, sval: *i32) -> i32;
+    fn sem_open(name: const *u8, oflag: i32, ...) -> *sem_t;
+    fn sem_close(sem: *sem_t) -> i32;
+    fn sem_unlink(name: const *u8) -> i32;
+
+    // Scheduling
+    fn sched_yield() -> i32;
+    fn sched_get_priority_max(policy: i32) -> i32;
+    fn sched_get_priority_min(policy: i32) -> i32;
+    fn sched_setaffinity(pid: pid_t, cpusetsize: usize, mask: const *cpu_set_t) -> i32;
+    fn sched_getaffinity(pid: pid_t, cpusetsize: usize, mask: *cpu_set_t) -> i32;
+}

@@ -1,0 +1,14 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: umbrella=ok
+
+import "std.kr";
+
+fn main() -> i32 {
+    let s = c"umbrella=ok";
+    if strlen(s) == 11usize && isalpha(b'u' as i32) != 0 && sqrt(4.0) == 2.0 {
+        puts(s);
+        return 0;
+    }
+    1
+}

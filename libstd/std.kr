@@ -1,0 +1,45 @@
+// Krust Standard Library Umbrella Module (C99/C11 + POSIX.1-2017 + Linux glibc)
+// Usage: krustc app.kr -I libstd -o app
+//   import "std.kr";
+
+// --- Standard C ---
+import "libc/types.kr";
+import "libc/limits.kr";
+import "libc/float.kr";
+import "libc/errno.kr";
+import "libc/ctype.kr";
+import "libc/string.kr";
+import "libc/stdlib.kr";
+import "libc/stdio.kr";
+import "libc/math.kr";
+import "libc/time.kr";
+import "libc/signal.kr";
+import "libc/locale.kr";
+import "libc/setjmp.kr";
+import "libc/inttypes.kr";
+import "libc/wchar.kr";
+import "libc/fenv.kr";
+import "libc/assert.kr";
+
+// --- POSIX & Linux ---
+import "posix/fcntl.kr";
+import "posix/unistd.kr";
+import "posix/stat.kr";
+import "posix/dirent.kr";
+import "posix/mmap.kr";
+import "posix/uio.kr";
+import "posix/poll.kr";
+import "posix/ioctl.kr";
+import "posix/wait.kr";
+import "posix/resource.kr";
+import "posix/utsname.kr";
+import "posix/socket.kr";
+import "posix/termios.kr";
+import "posix/pwd_grp.kr";
+import "posix/pthread.kr";
+import "posix/dlfcn.kr";
+import "posix/regex.kr";
+import "posix/glob.kr";
+import "posix/spawn.kr";
+import "posix/ipc.kr";
+import "posix/linux.kr";

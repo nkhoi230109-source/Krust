@@ -1,0 +1,11 @@
+// Assertion helper replacing C <assert.h> macro
+
+import "stdio.kr";
+import "stdlib.kr";
+
+fn kassert(cond: bool, msg: const *u8) {
+    if !cond {
+        fprintf(stderr, c"assertion failed: %s\n", msg);
+        abort();
+    }
+}

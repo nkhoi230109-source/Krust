@@ -1,0 +1,56 @@
+// POSIX <sys/mman.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+
+const PROT_NONE: i32 = 0;
+const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
+const PROT_EXEC: i32 = 4;
+
+const MAP_SHARED: i32 = 1;
+const MAP_PRIVATE: i32 = 2;
+const MAP_SHARED_VALIDATE: i32 = 3;
+const MAP_FIXED: i32 = 16;
+const MAP_ANONYMOUS: i32 = 32;
+const MAP_GROWSDOWN: i32 = 256;
+const MAP_LOCKED: i32 = 8192;
+const MAP_NORESERVE: i32 = 16384;
+const MAP_POPULATE: i32 = 32768;
+const MAP_NONBLOCK: i32 = 65536;
+const MAP_STACK: i32 = 131072;
+const MAP_HUGETLB: i32 = 262144;
+const MAP_FIXED_NOREPLACE: i32 = 1048576;
+
+const MS_ASYNC: i32 = 1;
+const MS_INVALIDATE: i32 = 2;
+const MS_SYNC: i32 = 4;
+
+const MADV_NORMAL: i32 = 0;
+const MADV_RANDOM: i32 = 1;
+const MADV_SEQUENTIAL: i32 = 2;
+const MADV_WILLNEED: i32 = 3;
+const MADV_DONTNEED: i32 = 4;
+const MADV_FREE: i32 = 8;
+const MADV_DONTFORK: i32 = 10;
+const MADV_DOFORK: i32 = 11;
+
+const MCL_CURRENT: i32 = 1;
+const MCL_FUTURE: i32 = 2;
+const MCL_ONFAULT: i32 = 4;
+
+fn map_failed() -> *void { -1isize as *void }
+
+#[link("c")]
+extern "C" {
+    fn mmap(addr: *void, length: usize, prot: i32, flags: i32, fd: i32, offset: off_t) -> *void;
+    fn munmap(addr: *void, length: usize) -> i32;
+    fn mprotect(addr: *void, len: usize, prot: i32) -> i32;
+    fn msync(addr: *void, length: usize, flags: i32) -> i32;
+    fn madvise(addr: *void, length: usize, advice: i32) -> i32;
+    fn mlock(addr: const *void, len: usize) -> i32;
+    fn munlock(addr: const *void, len: usize) -> i32;
+    fn mlockall(flags: i32) -> i32;
+    fn munlockall() -> i32;
+    fn shm_open(name: const *u8, oflag: i32, mode: mode_t) -> i32;
+    fn shm_unlink(name: const *u8) -> i32;
+}

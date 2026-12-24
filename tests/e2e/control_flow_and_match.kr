@@ -1,0 +1,72 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: if=20 sum=15 loop=42 match=2|4|3|99|1 short=1,0
+
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+#[repr(C)]
+enum Kind: i32 {
+    Alpha = 0,
+    Beta,
+    Gamma,
+}
+
+fn classify_int(x: i32) -> i32 {
+    match x {
+        -5..=-1 => 1,
+        0 | 1 | 2 => 2,
+        3..10 => 3,
+        10..=20 => 4,
+        _ => 99,
+    }
+}
+
+fn classify_kind(k: Kind) -> i32 {
+    match k {
+        Kind::Alpha => 10,
+        Kind::Beta => 20,
+        Kind::Gamma => 30,
+    }
+}
+
+static g_side: i32 = 0;
+fn bump() -> bool {
+    g_side += 1;
+    true
+}
+
+fn main() -> i32 {
+    let a = 10;
+    let if_val = if a > 5 { 20 } else { 10 };
+
+    let i = 1;
+    let sum = 0;
+    while i <= 5 {
+        sum += i;
+        i += 1;
+    }
+
+    let k = 0;
+    let loop_val = loop {
+        k += 1;
+        if k == 3 { continue; }
+        if k == 7 { break 42; }
+    };
+
+    let b = false;
+    let s1 = if false && bump() { 9 } else { 1 };
+    let s2 = if true || bump() { g_side } else { 9 };
+    let _ = b;
+
+    let m1 = classify_int(1);
+    let m2 = classify_int(15);
+    let m3 = classify_int(5);
+    let m4 = classify_int(100);
+    let m5 = match classify_kind(Kind::Beta) == 20 { true => 1, false => 0 };
+
+    printf(c"if=%d sum=%d loop=%d match=%d|%d|%d|%d|%d short=%d,%d\n",
+           if_val, sum, loop_val, m1, m2, m3, m4, m5, s1, s2);
+    0
+}

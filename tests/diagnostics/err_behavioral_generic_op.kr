@@ -1,0 +1,5 @@
+// EXPECT_ERR: E0306
+fn add<T>(a: T, b: T) -> T {
+    a + b
+}
+fn main() -> i32 { 0 }

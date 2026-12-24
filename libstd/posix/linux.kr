@@ -1,0 +1,42 @@
+// Linux-specific POSIX extensions: eventfd, timerfd, signalfd, sendfile, getrandom, syscall
+
+import "../libc/types.kr";
+import "../libc/time.kr";
+import "../libc/signal.kr";
+
+const EFD_SEMAPHORE: i32 = 1;
+const EFD_NONBLOCK: i32 = 2048;
+const EFD_CLOEXEC: i32 = 524288;
+
+const TFD_TIMER_ABSTIME: i32 = 1;
+const TFD_NONBLOCK: i32 = 2048;
+const TFD_CLOEXEC: i32 = 524288;
+
+const SFD_NONBLOCK: i32 = 2048;
+const SFD_CLOEXEC: i32 = 524288;
+
+const GRND_NONBLOCK: u32 = 1u32;
+const GRND_RANDOM: u32 = 2u32;
+
+// Verified size=128, align=8
+#[repr(C)]
+struct signalfd_siginfo {
+    _raw: [u64; 16],
+}
+
+#[link("c")]
+extern "C" {
+    fn eventfd(initval: u32, flags: i32) -> i32;
+    fn eventfd_read(fd: i32, value: *u64) -> i32;
+    fn eventfd_write(fd: i32, value: u64) -> i32;
+
+    fn timerfd_create(clockid: clockid_t, flags: i32) -> i32;
+    fn timerfd_settime(fd: i32, flags: i32, new_value: const *itimerspec, old_value: *itimerspec) -> i32;
+    fn timerfd_gettime(fd: i32, curr_value: *itimerspec) -> i32;
+
+    fn signalfd(fd: i32, mask: const *sigset_t, flags: i32) -> i32;
+
+    fn sendfile(out_fd: i32, in_fd: i32, offset: *off_t, count: usize) -> ssize_t;
+    fn getrandom(buf: *void, buflen: usize, flags: u32) -> ssize_t;
+    fn syscall(number: i64, ...) -> i64;
+}

@@ -1,0 +1,101 @@
+// Standard C & POSIX <stdio.h>
+
+import "types.kr";
+
+const EOF: i32 = -1;
+const BUFSIZ: usize = 8192usize;
+const _IOFBF: i32 = 0;
+const _IOLBF: i32 = 1;
+const _IONBF: i32 = 2;
+const FOPEN_MAX: i32 = 16;
+const FILENAME_MAX: usize = 4096usize;
+const L_tmpnam: usize = 20usize;
+
+// Opaque C FILE handle (always manipulated via *FILE)
+#[repr(C)]
+struct FILE {
+    _opaque: u8,
+}
+
+#[repr(C)]
+struct fpos_t {
+    _raw: [i64; 2],
+}
+
+#[link("c")]
+extern "C" {
+    extern static stdin: *FILE;
+    extern static stdout: *FILE;
+    extern static stderr: *FILE;
+
+    // File lifecycle
+    fn fopen(pathname: const *u8, mode: const *u8) -> *FILE;
+    fn freopen(pathname: const *u8, mode: const *u8, stream: *FILE) -> *FILE;
+    fn fdopen(fd: i32, mode: const *u8) -> *FILE;
+    fn fmemopen(buf: *void, size: usize, mode: const *u8) -> *FILE;
+    fn open_memstream(ptr: **u8, sizeloc: *usize) -> *FILE;
+    fn fclose(stream: *FILE) -> i32;
+    fn fflush(stream: *FILE) -> i32;
+    fn setbuf(stream: *FILE, buf: *u8);
+    fn setvbuf(stream: *FILE, buf: *u8, mode: i32, size: usize) -> i32;
+    fn fileno(stream: *FILE) -> i32;
+    fn flockfile(stream: *FILE);
+    fn ftrylockfile(stream: *FILE) -> i32;
+    fn funlockfile(stream: *FILE);
+
+    // Block & positioned I/O
+    fn fread(ptr: *void, size: usize, nmemb: usize, stream: *FILE) -> usize;
+    fn fwrite(ptr: const *void, size: usize, nmemb: usize, stream: *FILE) -> usize;
+    fn fseek(stream: *FILE, offset: i64, whence: i32) -> i32;
+    fn ftell(stream: *FILE) -> i64;
+    fn fseeko(stream: *FILE, offset: off_t, whence: i32) -> i32;
+    fn ftello(stream: *FILE) -> off_t;
+    fn rewind(stream: *FILE);
+    fn fgetpos(stream: *FILE, pos: *fpos_t) -> i32;
+    fn fsetpos(stream: *FILE, pos: const *fpos_t) -> i32;
+    fn feof(stream: *FILE) -> i32;
+    fn ferror(stream: *FILE) -> i32;
+    fn clearerr(stream: *FILE);
+
+    // Character & line I/O
+    fn fgetc(stream: *FILE) -> i32;
+    fn fputc(c: i32, stream: *FILE) -> i32;
+    fn fgets(s: *u8, size: i32, stream: *FILE) -> *u8;
+    fn fputs(s: const *u8, stream: *FILE) -> i32;
+    fn getc(stream: *FILE) -> i32;
+    fn putc(c: i32, stream: *FILE) -> i32;
+    fn getchar() -> i32;
+    fn putchar(c: i32) -> i32;
+    fn puts(s: const *u8) -> i32;
+    fn ungetc(c: i32, stream: *FILE) -> i32;
+    fn getline(lineptr: **u8, n: *usize, stream: *FILE) -> ssize_t;
+    fn getdelim(lineptr: **u8, n: *usize, delim: i32, stream: *FILE) -> ssize_t;
+
+    // Formatted I/O
+    fn printf(format: const *u8, ...) -> i32;
+    fn fprintf(stream: *FILE, format: const *u8, ...) -> i32;
+    fn dprintf(fd: i32, format: const *u8, ...) -> i32;
+    fn sprintf(str: *u8, format: const *u8, ...) -> i32;
+    fn snprintf(str: *u8, size: usize, format: const *u8, ...) -> i32;
+    fn vprintf(format: const *u8, ap: *va_list) -> i32;
+    fn vfprintf(stream: *FILE, format: const *u8, ap: *va_list) -> i32;
+    fn vdprintf(fd: i32, format: const *u8, ap: *va_list) -> i32;
+    fn vsprintf(str: *u8, format: const *u8, ap: *va_list) -> i32;
+    fn vsnprintf(str: *u8, size: usize, format: const *u8, ap: *va_list) -> i32;
+    fn scanf(format: const *u8, ...) -> i32;
+    fn fscanf(stream: *FILE, format: const *u8, ...) -> i32;
+    fn sscanf(str: const *u8, format: const *u8, ...) -> i32;
+    fn vscanf(format: const *u8, ap: *va_list) -> i32;
+    fn vfscanf(stream: *FILE, format: const *u8, ap: *va_list) -> i32;
+    fn vsscanf(str: const *u8, format: const *u8, ap: *va_list) -> i32;
+
+    // File operations & pipes
+    fn remove(pathname: const *u8) -> i32;
+    fn rename(oldpath: const *u8, newpath: const *u8) -> i32;
+    fn renameat(olddirfd: i32, oldpath: const *u8, newdirfd: i32, newpath: const *u8) -> i32;
+    fn tmpfile() -> *FILE;
+    fn tmpnam(s: *u8) -> *u8;
+    fn perror(s: const *u8);
+    fn popen(command: const *u8, mode: const *u8) -> *FILE;
+    fn pclose(stream: *FILE) -> i32;
+}

@@ -1,0 +1,43 @@
+// Standard C <locale.h> (verified size=96, align=8 on Linux x86_64 glibc)
+
+const LC_CTYPE: i32 = 0;
+const LC_NUMERIC: i32 = 1;
+const LC_TIME: i32 = 2;
+const LC_COLLATE: i32 = 3;
+const LC_MONETARY: i32 = 4;
+const LC_MESSAGES: i32 = 5;
+const LC_ALL: i32 = 6;
+
+#[repr(C)]
+struct lconv {
+    decimal_point: *u8,
+    thousands_sep: *u8,
+    grouping: *u8,
+    int_curr_symbol: *u8,
+    currency_symbol: *u8,
+    mon_decimal_point: *u8,
+    mon_thousands_sep: *u8,
+    mon_grouping: *u8,
+    positive_sign: *u8,
+    negative_sign: *u8,
+    int_frac_digits: i8,
+    frac_digits: i8,
+    p_cs_precedes: i8,
+    p_sep_by_space: i8,
+    n_cs_precedes: i8,
+    n_sep_by_space: i8,
+    p_sign_posn: i8,
+    n_sign_posn: i8,
+    int_p_cs_precedes: i8,
+    int_p_sep_by_space: i8,
+    int_n_cs_precedes: i8,
+    int_n_sep_by_space: i8,
+    int_p_sign_posn: i8,
+    int_n_sign_posn: i8,
+}
+
+#[link("c")]
+extern "C" {
+    fn setlocale(category: i32, locale: const *u8) -> *u8;
+    fn localeconv() -> *lconv;
+}

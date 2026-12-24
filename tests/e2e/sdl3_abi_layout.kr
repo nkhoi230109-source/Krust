@@ -1,0 +1,44 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: sdl3_abi=21/21
+
+import "SDL3/sdl3.kr";
+import "libc/stdio.kr";
+
+fn check_one(name: const *u8, got: usize, expected: usize) -> i32 {
+    if got != expected {
+        fprintf(stderr, c"SDL3 ABI mismatch %s: got=%zu expected=%zu\n", name, got, expected);
+        return 0;
+    }
+    1
+}
+
+fn main() -> i32 {
+    let ok = 0;
+    ok += check_one(c"SDL_Point.sz", sizeof(SDL_Point), 8usize);
+    ok += check_one(c"SDL_FPoint.sz", sizeof(SDL_FPoint), 8usize);
+    ok += check_one(c"SDL_Rect.sz", sizeof(SDL_Rect), 16usize);
+    ok += check_one(c"SDL_FRect.sz", sizeof(SDL_FRect), 16usize);
+    ok += check_one(c"SDL_Color.sz", sizeof(SDL_Color), 4usize);
+    ok += check_one(c"SDL_FColor.sz", sizeof(SDL_FColor), 16usize);
+    ok += check_one(c"SDL_WindowEvent.sz", sizeof(SDL_WindowEvent), 32usize);
+    ok += check_one(c"SDL_WindowEvent.data1", offsetof(SDL_WindowEvent, data1), 20usize);
+    ok += check_one(c"SDL_WindowEvent.data2", offsetof(SDL_WindowEvent, data2), 24usize);
+    ok += check_one(c"SDL_KeyboardEvent.sz", sizeof(SDL_KeyboardEvent), 40usize);
+    ok += check_one(c"SDL_KeyboardEvent.scancode", offsetof(SDL_KeyboardEvent, scancode), 24usize);
+    ok += check_one(c"SDL_KeyboardEvent.key", offsetof(SDL_KeyboardEvent, key), 28usize);
+    ok += check_one(c"SDL_KeyboardEvent.down", offsetof(SDL_KeyboardEvent, down), 36usize);
+    ok += check_one(c"SDL_KeyboardEvent.repeat", offsetof(SDL_KeyboardEvent, repeat), 37usize);
+    ok += check_one(c"SDL_MouseMotionEvent.sz", sizeof(SDL_MouseMotionEvent), 48usize);
+    ok += check_one(c"SDL_MouseMotionEvent.x", offsetof(SDL_MouseMotionEvent, x), 28usize);
+    ok += check_one(c"SDL_MouseButtonEvent.sz", sizeof(SDL_MouseButtonEvent), 40usize);
+    ok += check_one(c"SDL_MouseButtonEvent.button", offsetof(SDL_MouseButtonEvent, button), 24usize);
+    ok += check_one(c"SDL_MouseButtonEvent.x", offsetof(SDL_MouseButtonEvent, x), 28usize);
+    ok += check_one(c"SDL_Event.sz", sizeof(SDL_Event), 128usize);
+    ok += check_one(c"SDL_Event.al", alignof(SDL_Event), 8usize);
+    printf(c"sdl3_abi=%d/21\n", ok);
+    if ok == 21 && SDL_GetVersion() >= 3000000 {
+        return 0;
+    }
+    1
+}

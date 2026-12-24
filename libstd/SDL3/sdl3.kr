@@ -1,0 +1,271 @@
+// Basic SDL3 binding for Krust (verified against SDL 3.4.22 on Linux x86_64)
+// Automatically links libSDL3 via #[link("SDL3")].
+
+// --- Initialization flags (SDL_InitFlags = u32) ---
+const SDL_INIT_AUDIO: u32 = 16u32;
+const SDL_INIT_VIDEO: u32 = 32u32;
+const SDL_INIT_JOYSTICK: u32 = 512u32;
+const SDL_INIT_GAMEPAD: u32 = 8192u32;
+const SDL_INIT_EVENTS: u32 = 16384u32;
+
+// --- Window flags (SDL_WindowFlags = u64) ---
+const SDL_WINDOW_FULLSCREEN: u64 = 1u64;
+const SDL_WINDOW_HIDDEN: u64 = 8u64;
+const SDL_WINDOW_BORDERLESS: u64 = 16u64;
+const SDL_WINDOW_RESIZABLE: u64 = 32u64;
+const SDL_WINDOW_HIGH_PIXEL_DENSITY: u64 = 8192u64;
+
+// --- Blend modes (SDL_BlendMode = u32) ---
+const SDL_BLENDMODE_NONE: u32 = 0u32;
+const SDL_BLENDMODE_BLEND: u32 = 1u32;
+const SDL_BLENDMODE_ADD: u32 = 2u32;
+const SDL_BLENDMODE_MOD: u32 = 4u32;
+
+// --- Pixel formats & textures ---
+const SDL_PIXELFORMAT_RGBA8888: u32 = 373694468u32;
+const SDL_PIXELFORMAT_ARGB8888: u32 = 372645892u32;
+const SDL_PIXELFORMAT_ABGR8888: u32 = 376840196u32;
+const SDL_PIXELFORMAT_BGRA8888: u32 = 377888772u32;
+
+const SDL_TEXTUREACCESS_STATIC: i32 = 0;
+const SDL_TEXTUREACCESS_STREAMING: i32 = 1;
+const SDL_TEXTUREACCESS_TARGET: i32 = 2;
+
+// --- Logical presentation modes ---
+const SDL_LOGICAL_PRESENTATION_DISABLED: i32 = 0;
+const SDL_LOGICAL_PRESENTATION_STRETCH: i32 = 1;
+const SDL_LOGICAL_PRESENTATION_LETTERBOX: i32 = 2;
+const SDL_LOGICAL_PRESENTATION_OVERSCAN: i32 = 3;
+const SDL_LOGICAL_PRESENTATION_INTEGER_SCALE: i32 = 4;
+
+// --- VSync modes ---
+const SDL_RENDERER_VSYNC_DISABLED: i32 = 0;
+const SDL_RENDERER_VSYNC_ADAPTIVE: i32 = -1;
+
+// --- Event types ---
+const SDL_EVENT_QUIT: u32 = 256u32;
+const SDL_EVENT_WINDOW_RESIZED: u32 = 518u32;
+const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 528u32;
+const SDL_EVENT_KEY_DOWN: u32 = 768u32;
+const SDL_EVENT_KEY_UP: u32 = 769u32;
+const SDL_EVENT_MOUSE_MOTION: u32 = 1024u32;
+const SDL_EVENT_MOUSE_BUTTON_DOWN: u32 = 1025u32;
+const SDL_EVENT_MOUSE_BUTTON_UP: u32 = 1026u32;
+
+// --- Common Scancodes (SDL_Scancode = i32) ---
+const SDL_SCANCODE_A: i32 = 4;
+const SDL_SCANCODE_C: i32 = 6;
+const SDL_SCANCODE_D: i32 = 7;
+const SDL_SCANCODE_P: i32 = 19;
+const SDL_SCANCODE_Q: i32 = 20;
+const SDL_SCANCODE_R: i32 = 21;
+const SDL_SCANCODE_S: i32 = 22;
+const SDL_SCANCODE_W: i32 = 26;
+const SDL_SCANCODE_X: i32 = 27;
+const SDL_SCANCODE_Z: i32 = 29;
+const SDL_SCANCODE_RETURN: i32 = 40;
+const SDL_SCANCODE_ESCAPE: i32 = 41;
+const SDL_SCANCODE_SPACE: i32 = 44;
+const SDL_SCANCODE_RIGHT: i32 = 79;
+const SDL_SCANCODE_LEFT: i32 = 80;
+const SDL_SCANCODE_DOWN: i32 = 81;
+const SDL_SCANCODE_UP: i32 = 82;
+
+// --- Common Keycodes (SDL_Keycode = u32) ---
+const SDLK_RETURN: u32 = 13u32;
+const SDLK_ESCAPE: u32 = 27u32;
+const SDLK_SPACE: u32 = 32u32;
+const SDLK_A: u32 = 97u32;
+const SDLK_D: u32 = 100u32;
+const SDLK_P: u32 = 112u32;
+const SDLK_Q: u32 = 113u32;
+const SDLK_R: u32 = 114u32;
+const SDLK_S: u32 = 115u32;
+const SDLK_W: u32 = 119u32;
+const SDLK_RIGHT: u32 = 1073741903u32;
+const SDLK_LEFT: u32 = 1073741904u32;
+const SDLK_DOWN: u32 = 1073741905u32;
+const SDLK_UP: u32 = 1073741906u32;
+
+// --- Opaque handles ---
+#[repr(C)]
+struct SDL_Window { _opaque: u8 }
+
+#[repr(C)]
+struct SDL_Renderer { _opaque: u8 }
+
+#[repr(C)]
+struct SDL_Texture { _opaque: u8 }
+
+// --- Geometry & Color ---
+#[repr(C)]
+struct SDL_Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct SDL_FPoint {
+    x: f32,
+    y: f32,
+}
+
+#[repr(C)]
+struct SDL_Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[repr(C)]
+struct SDL_FRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[repr(C)]
+struct SDL_Color {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+#[repr(C)]
+struct SDL_FColor {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+// --- Event structs (verified against SDL 3.4.22 x86_64) ---
+// size=32, align=8
+#[repr(C)]
+struct SDL_WindowEvent {
+    ev_type: u32,
+    reserved: u32,
+    timestamp: u64,
+    windowID: u32,
+    data1: i32,
+    data2: i32,
+}
+
+// size=40, align=8
+#[repr(C)]
+struct SDL_KeyboardEvent {
+    ev_type: u32,
+    reserved: u32,
+    timestamp: u64,
+    windowID: u32,
+    which: u32,
+    scancode: i32,
+    key: u32,
+    kmod: u16,
+    raw: u16,
+    down: bool,
+    repeat: bool,
+}
+
+// size=48, align=8
+#[repr(C)]
+struct SDL_MouseMotionEvent {
+    ev_type: u32,
+    reserved: u32,
+    timestamp: u64,
+    windowID: u32,
+    which: u32,
+    state: u32,
+    x: f32,
+    y: f32,
+    xrel: f32,
+    yrel: f32,
+}
+
+// size=40, align=8
+#[repr(C)]
+struct SDL_MouseButtonEvent {
+    ev_type: u32,
+    reserved: u32,
+    timestamp: u64,
+    windowID: u32,
+    which: u32,
+    button: u8,
+    down: bool,
+    clicks: u8,
+    padding: u8,
+    x: f32,
+    y: f32,
+}
+
+// size=128, align=8 (zero-init via `SDL_Event { padding: [0u64; 16] }`)
+#[repr(C)]
+union SDL_Event {
+    ev_type: u32,
+    window: SDL_WindowEvent,
+    key: SDL_KeyboardEvent,
+    motion: SDL_MouseMotionEvent,
+    button: SDL_MouseButtonEvent,
+    padding: [u64; 16],
+}
+
+#[link("SDL3")]
+extern "C" {
+    // Init, version, errors, hints
+    fn SDL_Init(flags: u32) -> bool;
+    fn SDL_Quit();
+    fn SDL_GetVersion() -> i32;
+    fn SDL_GetError() -> const *u8;
+    fn SDL_SetHint(name: const *u8, value: const *u8) -> bool;
+
+    // Window
+    fn SDL_CreateWindow(title: const *u8, w: i32, h: i32, flags: u64) -> *SDL_Window;
+    fn SDL_DestroyWindow(window: *SDL_Window);
+    fn SDL_SetWindowTitle(window: *SDL_Window, title: const *u8) -> bool;
+    fn SDL_GetWindowSize(window: *SDL_Window, w: *i32, h: *i32) -> bool;
+
+    // Renderer
+    fn SDL_CreateRenderer(window: *SDL_Window, name: const *u8) -> *SDL_Renderer;
+    fn SDL_CreateWindowAndRenderer(title: const *u8, width: i32, height: i32,
+                                   window_flags: u64,
+                                   window: **SDL_Window, renderer: **SDL_Renderer) -> bool;
+    fn SDL_DestroyRenderer(renderer: *SDL_Renderer);
+    fn SDL_SetRenderVSync(renderer: *SDL_Renderer, vsync: i32) -> bool;
+    fn SDL_SetRenderScale(renderer: *SDL_Renderer, scaleX: f32, scaleY: f32) -> bool;
+    fn SDL_SetRenderLogicalPresentation(renderer: *SDL_Renderer, w: i32, h: i32, mode: i32) -> bool;
+    fn SDL_GetRenderOutputSize(renderer: *SDL_Renderer, w: *i32, h: *i32) -> bool;
+    fn SDL_SetRenderDrawColor(renderer: *SDL_Renderer, r: u8, g: u8, b: u8, a: u8) -> bool;
+    fn SDL_SetRenderDrawBlendMode(renderer: *SDL_Renderer, blendMode: u32) -> bool;
+    fn SDL_RenderClear(renderer: *SDL_Renderer) -> bool;
+    fn SDL_RenderPoint(renderer: *SDL_Renderer, x: f32, y: f32) -> bool;
+    fn SDL_RenderLine(renderer: *SDL_Renderer, x1: f32, y1: f32, x2: f32, y2: f32) -> bool;
+    fn SDL_RenderRect(renderer: *SDL_Renderer, rect: const *SDL_FRect) -> bool;
+    fn SDL_RenderFillRect(renderer: *SDL_Renderer, rect: const *SDL_FRect) -> bool;
+    fn SDL_RenderDebugText(renderer: *SDL_Renderer, x: f32, y: f32, str: const *u8) -> bool;
+    fn SDL_RenderDebugTextFormat(renderer: *SDL_Renderer, x: f32, y: f32, fmt: const *u8, ...) -> bool;
+    fn SDL_RenderPresent(renderer: *SDL_Renderer) -> bool;
+
+    // Textures
+    fn SDL_CreateTexture(renderer: *SDL_Renderer, format: u32, access: i32, w: i32, h: i32) -> *SDL_Texture;
+    fn SDL_DestroyTexture(texture: *SDL_Texture);
+    fn SDL_UpdateTexture(texture: *SDL_Texture, rect: const *SDL_Rect, pixels: const *void, pitch: i32) -> bool;
+    fn SDL_SetTextureBlendMode(texture: *SDL_Texture, blendMode: u32) -> bool;
+    fn SDL_SetTextureColorMod(texture: *SDL_Texture, r: u8, g: u8, b: u8) -> bool;
+    fn SDL_SetTextureAlphaMod(texture: *SDL_Texture, alpha: u8) -> bool;
+    fn SDL_RenderTexture(renderer: *SDL_Renderer, texture: *SDL_Texture,
+                         srcrect: const *SDL_FRect, dstrect: const *SDL_FRect) -> bool;
+
+    // Events & Input
+    fn SDL_PollEvent(event: *SDL_Event) -> bool;
+    fn SDL_WaitEvent(event: *SDL_Event) -> bool;
+    fn SDL_GetKeyboardState(numkeys: *i32) -> const *bool;
+    fn SDL_GetMouseState(x: *f32, y: *f32) -> u32;
+
+    // Timer
+    fn SDL_GetTicks() -> u64;
+    fn SDL_GetTicksNS() -> u64;
+    fn SDL_Delay(ms: u32);
+}

@@ -1,0 +1,61 @@
+// POSIX <sys/resource.h> (verified on Linux x86_64 glibc)
+
+import "../libc/types.kr";
+import "../libc/time.kr";
+
+const RLIMIT_CPU: i32 = 0;
+const RLIMIT_FSIZE: i32 = 1;
+const RLIMIT_DATA: i32 = 2;
+const RLIMIT_STACK: i32 = 3;
+const RLIMIT_CORE: i32 = 4;
+const RLIMIT_RSS: i32 = 5;
+const RLIMIT_NPROC: i32 = 6;
+const RLIMIT_NOFILE: i32 = 7;
+const RLIMIT_MEMLOCK: i32 = 8;
+const RLIMIT_AS: i32 = 9;
+const RLIM_INFINITY: rlim_t = 18446744073709551615u64;
+
+const RUSAGE_SELF: i32 = 0;
+const RUSAGE_CHILDREN: i32 = -1;
+const RUSAGE_THREAD: i32 = 1;
+
+const PRIO_PROCESS: i32 = 0;
+const PRIO_PGRP: i32 = 1;
+const PRIO_USER: i32 = 2;
+
+// Verified size=16, align=8
+#[repr(C)]
+struct rlimit {
+    rlim_cur: rlim_t,
+    rlim_max: rlim_t,
+}
+
+// Verified size=144, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct rusage {
+    ru_utime: timeval,
+    ru_stime: timeval,
+    ru_maxrss: i64,
+    ru_ixrss: i64,
+    ru_idrss: i64,
+    ru_isrss: i64,
+    ru_minflt: i64,
+    ru_majflt: i64,
+    ru_nswap: i64,
+    ru_inblock: i64,
+    ru_oublock: i64,
+    ru_msgsnd: i64,
+    ru_msgrcv: i64,
+    ru_nsignals: i64,
+    ru_nvcsw: i64,
+    ru_nivcsw: i64,
+}
+
+#[link("c")]
+extern "C" {
+    fn getrlimit(resource: i32, rlim: *rlimit) -> i32;
+    fn setrlimit(resource: i32, rlim: const *rlimit) -> i32;
+    fn getrusage(who: i32, usage: *rusage) -> i32;
+    fn getpriority(which: i32, who: id_t) -> i32;
+    fn setpriority(which: i32, who: id_t, prio: i32) -> i32;
+}

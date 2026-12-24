@@ -1,0 +1,40 @@
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+#[repr(C)]
+enum Color: i32 {
+    Red = 1,
+    Green,
+    Blue = 10,
+}
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn get_first(self) -> A { self.first }
+    fn set_second(*self, v: B) { self->second = v; }
+}
+
+fn identity<T>(x: T) -> T { x }
+
+fn classify_color(c: Color) -> i32 {
+    match c {
+        Color::Red => 100,
+        Color::Green => 200,
+        Color::Blue => 300,
+    }
+}
+
+fn main() -> i32 {
+    let p = Pair::<i32, f64> { first: identity(7), second: 3.5 };
+    let pp: *Pair<i32, f64> = &p;
+    pp->set_second(9.25);
+    printf(c"first=%d second=%.2f color=%d\n",
+           p.get_first(), p.second, classify_color(Color::Green));
+    0
+}

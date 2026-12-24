@@ -1,0 +1,62 @@
+// Idiomatic Krust bitfields and flexible array member pattern
+#[link("c")]
+extern "C" {
+    fn malloc(size: usize) -> *void;
+    fn free(ptr: *void);
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+#[repr(C)]
+struct TcpFlags {
+    bits: u16,
+}
+
+impl TcpFlags {
+    fn fin(self) -> bool { (self.bits & 0x0001u16) != 0u16 }
+    fn syn(self) -> bool { (self.bits & 0x0002u16) != 0u16 }
+    fn ack(self) -> bool { (self.bits & 0x0010u16) != 0u16 }
+
+    fn set_syn(*self, on: bool) {
+        if on { self->bits |= 0x0002u16; } else { self->bits &= !0x0002u16; }
+    }
+    fn set_data_offset(*self, words: u16) {
+        self->bits = (self->bits & 0x0FFFu16) | ((words & 0x000Fu16) << 12);
+    }
+    fn data_offset(self) -> u8 {
+        ((self.bits >> 12) & 0x000Fu16) as u8
+    }
+}
+
+#[repr(C)]
+struct Packet {
+    len: u32,
+    tag: u32,
+}
+
+impl Packet {
+    fn payload(*self) -> *u8 {
+        (self as *u8).offset(sizeof(Packet) as isize)
+    }
+}
+
+fn main() -> i32 {
+    let flags = TcpFlags { bits: 0x0011u16 };
+    let fp: *TcpFlags = &flags;
+    fp->set_syn(true);
+    fp->set_data_offset(5u16);
+    printf(c"fin=%d syn=%d ack=%d doff=%d\n",
+           flags.fin(), flags.syn(), flags.ack(), flags.data_offset());
+
+    let n: usize = 4;
+    let raw = malloc(sizeof(Packet) + n) as *Packet;
+    raw->len = n as u32;
+    raw->tag = 42u32;
+    let data = raw->payload();
+    data[0] = b'K';
+    data[1] = b'R';
+    data[2] = b'S';
+    data[3] = 0u8;
+    printf(c"packet tag=%u payload=%s\n", raw->tag, data);
+    free(raw as *void);
+    0
+}

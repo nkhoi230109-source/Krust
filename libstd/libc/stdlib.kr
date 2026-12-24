@@ -1,0 +1,95 @@
+// Standard C & POSIX <stdlib.h>
+
+const EXIT_SUCCESS: i32 = 0;
+const EXIT_FAILURE: i32 = 1;
+const RAND_MAX: i32 = 2147483647;
+const MB_CUR_MAX: usize = 16usize;
+
+#[repr(C)]
+struct div_t {
+    quot: i32,
+    rem: i32,
+}
+
+#[repr(C)]
+struct ldiv_t {
+    quot: i64,
+    rem: i64,
+}
+
+#[repr(C)]
+struct lldiv_t {
+    quot: i64,
+    rem: i64,
+}
+
+type QSortCmp = extern "C" fn(const *void, const *void) -> i32;
+type AtExitFn = extern "C" fn();
+
+#[link("c")]
+extern "C" {
+    // Memory allocation
+    fn malloc(size: usize) -> *void;
+    fn calloc(nmemb: usize, size: usize) -> *void;
+    fn realloc(ptr: *void, size: usize) -> *void;
+    fn reallocarray(ptr: *void, nmemb: usize, size: usize) -> *void;
+    fn free(ptr: *void);
+    fn aligned_alloc(alignment: usize, size: usize) -> *void;
+    fn posix_memalign(memptr: **void, alignment: usize, size: usize) -> i32;
+
+    // Process control & environment
+    fn exit(status: i32);
+    fn _Exit(status: i32);
+    fn quick_exit(status: i32);
+    fn abort();
+    fn atexit(func: AtExitFn) -> i32;
+    fn at_quick_exit(func: AtExitFn) -> i32;
+    fn getenv(name: const *u8) -> *u8;
+    fn setenv(name: const *u8, value: const *u8, overwrite: i32) -> i32;
+    fn unsetenv(name: const *u8) -> i32;
+    fn putenv(string: *u8) -> i32;
+    fn clearenv() -> i32;
+    fn system(command: const *u8) -> i32;
+
+    // Numeric conversions
+    fn atoi(nptr: const *u8) -> i32;
+    fn atol(nptr: const *u8) -> i64;
+    fn atoll(nptr: const *u8) -> i64;
+    fn atof(nptr: const *u8) -> f64;
+    fn strtol(nptr: const *u8, endptr: **u8, base: i32) -> i64;
+    fn strtoul(nptr: const *u8, endptr: **u8, base: i32) -> u64;
+    fn strtoll(nptr: const *u8, endptr: **u8, base: i32) -> i64;
+    fn strtoull(nptr: const *u8, endptr: **u8, base: i32) -> u64;
+    fn strtod(nptr: const *u8, endptr: **u8) -> f64;
+    fn strtof(nptr: const *u8, endptr: **u8) -> f32;
+
+    // Pseudo-random numbers
+    fn rand() -> i32;
+    fn srand(seed: u32);
+    fn random() -> i64;
+    fn srandom(seed: u32);
+
+    // Integer arithmetic
+    fn abs(j: i32) -> i32;
+    fn labs(j: i64) -> i64;
+    fn llabs(j: i64) -> i64;
+    fn div(numer: i32, denom: i32) -> div_t;
+    fn ldiv(numer: i64, denom: i64) -> ldiv_t;
+    fn lldiv(numer: i64, denom: i64) -> lldiv_t;
+
+    // Searching and sorting
+    fn qsort(base: *void, nmemb: usize, size: usize, compar: QSortCmp);
+    fn bsearch(key: const *void, base: const *void, nmemb: usize, size: usize, compar: QSortCmp) -> *void;
+
+    // Temporary files & paths
+    fn mkstemp(tmpl: *u8) -> i32;
+    fn mkdtemp(tmpl: *u8) -> *u8;
+    fn realpath(path: const *u8, resolved_path: *u8) -> *u8;
+
+    // Multibyte conversions
+    fn mblen(s: const *u8, n: usize) -> i32;
+    fn mbtowc(pwc: *i32, s: const *u8, n: usize) -> i32;
+    fn wctomb(s: *u8, wc: i32) -> i32;
+    fn mbstowcs(dest: *i32, src: const *u8, n: usize) -> usize;
+    fn wcstombs(dest: *u8, src: const *i32, n: usize) -> usize;
+}

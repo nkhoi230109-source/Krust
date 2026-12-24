@@ -1,0 +1,441 @@
+// Snake (Con Ran) written in Krust using SDL3
+// Build:   ./build/krustc examples/snake.kr -O2 -o snake
+// Play:    ./snake
+// Controls: Arrow keys / WASD to move, P to pause, R/Enter/Space to restart, Q/Esc to quit
+// Smoke:   SDL_VIDEODRIVER=dummy ./snake --frames 10
+
+import "../libstd/SDL3/sdl3.kr";
+import "../libstd/libc/stdio.kr";
+import "../libstd/libc/stdlib.kr";
+import "../libstd/libc/string.kr";
+
+const GRID_W: i32 = 22;
+const GRID_H: i32 = 16;
+const CELL: i32 = 28;
+const MARGIN: i32 = 16;
+const HUD_H: i32 = 52;
+const WIN_W: i32 = 648; // MARGIN * 2 + GRID_W * CELL
+const WIN_H: i32 = 532; // HUD_H + GRID_H * CELL + MARGIN * 2
+const MAX_CELLS: usize = 352usize; // 22 * 16
+
+#[repr(C)]
+enum Dir: i32 {
+    Up = 0,
+    Right = 1,
+    Down = 2,
+    Left = 3,
+}
+
+#[repr(C)]
+struct Cell {
+    x: i32,
+    y: i32,
+}
+
+struct SnakeGame {
+    body: [Cell; 352],
+    len: usize,
+    dir: Dir,
+    next_dir: Dir,
+    food: Cell,
+    score: i32,
+    best_score: i32,
+    paused: bool,
+    game_over: bool,
+    rng_state: u64,
+    last_step_ms: u64,
+}
+
+fn dir_opposite(a: Dir, b: Dir) -> bool {
+    let ai = a as i32;
+    let bi = b as i32;
+    ((ai + 2) % 4) == bi
+}
+
+impl SnakeGame {
+    fn next_rand(*self) -> u32 {
+        // Simple xorshift64 PRNG
+        let x = self->rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self->rng_state = x;
+        (x >> 16) as u32
+    }
+
+    fn occupies(*self, x: i32, y: i32) -> bool {
+        let i: usize = 0usize;
+        while i < self->len {
+            if self->body[i].x == x && self->body[i].y == y {
+                return true;
+            }
+            i += 1usize;
+        }
+        false
+    }
+
+    fn spawn_food(*self) {
+        if self->len >= MAX_CELLS {
+            return;
+        }
+        let tries = 0;
+        while tries < 2000 {
+            let fx = (self->next_rand() % (GRID_W as u32)) as i32;
+            let fy = (self->next_rand() % (GRID_H as u32)) as i32;
+            if !self->occupies(fx, fy) {
+                self->food = Cell { x: fx, y: fy };
+                return;
+            }
+            tries += 1;
+        }
+        // Fallback linear scan
+        let y = 0;
+        while y < GRID_H {
+            let x = 0;
+            while x < GRID_W {
+                if !self->occupies(x, y) {
+                    self->food = Cell { x, y };
+                    return;
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+
+    fn reset(*self, now_ms: u64) {
+        self->len = 4usize;
+        let cx = GRID_W / 2;
+        let cy = GRID_H / 2;
+        self->body[0] = Cell { x: cx, y: cy };
+        self->body[1] = Cell { x: cx - 1, y: cy };
+        self->body[2] = Cell { x: cx - 2, y: cy };
+        self->body[3] = Cell { x: cx - 3, y: cy };
+        self->dir = Dir::Right;
+        self->next_dir = Dir::Right;
+        self->score = 0;
+        self->paused = false;
+        self->game_over = false;
+        self->last_step_ms = now_ms;
+        self->spawn_food();
+    }
+
+    fn queue_dir(*self, d: Dir) {
+        if !dir_opposite(self->dir, d) {
+            self->next_dir = d;
+        }
+    }
+
+    fn step_interval_ms(*self) -> u64 {
+        let base = 135 - (self->score * 3);
+        if base < 55 {
+            return 55u64;
+        }
+        base as u64
+    }
+
+    fn step(*self) {
+        if self->paused || self->game_over {
+            return;
+        }
+        self->dir = self->next_dir;
+        let hx = self->body[0].x;
+        let hy = self->body[0].y;
+        match self->dir {
+            Dir::Up => { hy -= 1; },
+            Dir::Right => { hx += 1; },
+            Dir::Down => { hy += 1; },
+            Dir::Left => { hx -= 1; },
+        }
+
+        // Wall collision
+        if hx < 0 || hx >= GRID_W || hy < 0 || hy >= GRID_H {
+            self->game_over = true;
+            if self->score > self->best_score { self->best_score = self->score; }
+            return;
+        }
+
+        let eating = (hx == self->food.x && hy == self->food.y);
+        // Self collision (ignore last tail segment if moving forward without eating)
+        let check_len = if eating { self->len } else { self->len - 1usize };
+        let i: usize = 0usize;
+        while i < check_len {
+            if self->body[i].x == hx && self->body[i].y == hy {
+                self->game_over = true;
+                if self->score > self->best_score { self->best_score = self->score; }
+                return;
+            }
+            i += 1usize;
+        }
+
+        if eating && self->len < MAX_CELLS {
+            self->len += 1usize;
+        }
+        let j = self->len - 1usize;
+        while j > 0usize {
+            self->body[j] = self->body[j - 1usize];
+            j -= 1usize;
+        }
+        self->body[0] = Cell { x: hx, y: hy };
+
+        if eating {
+            self->score += 1;
+            if self->score > self->best_score {
+                self->best_score = self->score;
+            }
+            self->spawn_food();
+        }
+    }
+
+    fn render(*self, ren: *SDL_Renderer) {
+        // Background
+        SDL_SetRenderDrawColor(ren, 18u8, 22u8, 30u8, 255u8);
+        SDL_RenderClear(ren);
+
+        // HUD bar
+        let hud = SDL_FRect { x: 0.0f32, y: 0.0f32, w: WIN_W as f32, h: HUD_H as f32 };
+        SDL_SetRenderDrawColor(ren, 26u8, 32u8, 44u8, 255u8);
+        SDL_RenderFillRect(ren, &hud);
+        SDL_SetRenderDrawColor(ren, 62u8, 76u8, 102u8, 255u8);
+        SDL_RenderLine(ren, 0.0f32, HUD_H as f32, WIN_W as f32, HUD_H as f32);
+
+        SDL_SetRenderDrawColor(ren, 235u8, 240u8, 250u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, 18.0f32, 12.0f32, c"KRUST SNAKE");
+        SDL_SetRenderDrawColor(ren, 120u8, 230u8, 150u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, 160.0f32, 12.0f32, c"SCORE: %d   BEST: %d   LEN: %zu",
+                                  self->score, self->best_score, self->len);
+        SDL_SetRenderDrawColor(ren, 150u8, 165u8, 190u8, 255u8);
+        SDL_RenderDebugText(ren, 18.0f32, 32.0f32,
+                            c"ARROWS/WASD: Move   P: Pause   R: Restart   Q/ESC: Quit");
+
+        let bx = MARGIN as f32;
+        let by = (HUD_H + MARGIN) as f32;
+        let bw = (GRID_W * CELL) as f32;
+        let bh = (GRID_H * CELL) as f32;
+
+        // Checkerboard board
+        let gy = 0;
+        while gy < GRID_H {
+            let gx = 0;
+            while gx < GRID_W {
+                let r = SDL_FRect {
+                    x: bx + (gx * CELL) as f32,
+                    y: by + (gy * CELL) as f32,
+                    w: CELL as f32,
+                    h: CELL as f32,
+                };
+                if ((gx + gy) & 1) == 0 {
+                    SDL_SetRenderDrawColor(ren, 28u8, 35u8, 46u8, 255u8);
+                } else {
+                    SDL_SetRenderDrawColor(ren, 24u8, 30u8, 40u8, 255u8);
+                }
+                SDL_RenderFillRect(ren, &r);
+                gx += 1;
+            }
+            gy += 1;
+        }
+
+        // Outer border
+        let border = SDL_FRect { x: bx - 1.0f32, y: by - 1.0f32, w: bw + 2.0f32, h: bh + 2.0f32 };
+        SDL_SetRenderDrawColor(ren, 90u8, 110u8, 145u8, 255u8);
+        SDL_RenderRect(ren, &border);
+
+        // Food (red apple with subtle highlight)
+        let fx = bx + (self->food.x * CELL) as f32 + 3.0f32;
+        let fy = by + (self->food.y * CELL) as f32 + 3.0f32;
+        let food_rect = SDL_FRect { x: fx, y: fy, w: (CELL - 6) as f32, h: (CELL - 6) as f32 };
+        SDL_SetRenderDrawColor(ren, 235u8, 70u8, 70u8, 255u8);
+        SDL_RenderFillRect(ren, &food_rect);
+        let shine = SDL_FRect { x: fx + 4.0f32, y: fy + 4.0f32, w: 6.0f32, h: 6.0f32 };
+        SDL_SetRenderDrawColor(ren, 255u8, 175u8, 175u8, 255u8);
+        SDL_RenderFillRect(ren, &shine);
+
+        // Snake segments (draw tail -> head so head sits cleanly on top)
+        let idx = self->len;
+        while idx > 0usize {
+            idx -= 1usize;
+            let seg = self->body[idx];
+            let sx = bx + (seg.x * CELL) as f32 + 2.0f32;
+            let sy = by + (seg.y * CELL) as f32 + 2.0f32;
+            let sr = SDL_FRect { x: sx, y: sy, w: (CELL - 4) as f32, h: (CELL - 4) as f32 };
+            if idx == 0usize {
+                SDL_SetRenderDrawColor(ren, 110u8, 240u8, 125u8, 255u8);
+                SDL_RenderFillRect(ren, &sr);
+                // Eyes aligned with movement direction
+                let e1 = SDL_FRect { x: sx + 5.0f32, y: sy + 5.0f32, w: 4.0f32, h: 4.0f32 };
+                let e2 = SDL_FRect { x: sx + 15.0f32, y: sy + 5.0f32, w: 4.0f32, h: 4.0f32 };
+                match self->dir {
+                    Dir::Up => {
+                        e1 = SDL_FRect { x: sx + 5.0f32, y: sy + 4.0f32, w: 4.0f32, h: 4.0f32 };
+                        e2 = SDL_FRect { x: sx + 15.0f32, y: sy + 4.0f32, w: 4.0f32, h: 4.0f32 };
+                    },
+                    Dir::Down => {
+                        e1 = SDL_FRect { x: sx + 5.0f32, y: sy + 16.0f32, w: 4.0f32, h: 4.0f32 };
+                        e2 = SDL_FRect { x: sx + 15.0f32, y: sy + 16.0f32, w: 4.0f32, h: 4.0f32 };
+                    },
+                    Dir::Left => {
+                        e1 = SDL_FRect { x: sx + 4.0f32, y: sy + 5.0f32, w: 4.0f32, h: 4.0f32 };
+                        e2 = SDL_FRect { x: sx + 4.0f32, y: sy + 15.0f32, w: 4.0f32, h: 4.0f32 };
+                    },
+                    Dir::Right => {
+                        e1 = SDL_FRect { x: sx + 16.0f32, y: sy + 5.0f32, w: 4.0f32, h: 4.0f32 };
+                        e2 = SDL_FRect { x: sx + 16.0f32, y: sy + 15.0f32, w: 4.0f32, h: 4.0f32 };
+                    },
+                }
+                SDL_SetRenderDrawColor(ren, 15u8, 25u8, 20u8, 255u8);
+                SDL_RenderFillRect(ren, &e1);
+                SDL_RenderFillRect(ren, &e2);
+            } else {
+                let fade = (idx * 2usize) as i32;
+                let g = 205 - fade;
+                if g < 110 { g = 110; }
+                let b = 95 - (fade / 3);
+                if b < 45 { b = 45; }
+                SDL_SetRenderDrawColor(ren, 48u8, g as u8, b as u8, 255u8);
+                SDL_RenderFillRect(ren, &sr);
+            }
+        }
+
+        // Pause / Game Over overlay
+        if self->paused || self->game_over {
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            let overlay = SDL_FRect { x: bx, y: by, w: bw, h: bh };
+            SDL_SetRenderDrawColor(ren, 10u8, 12u8, 18u8, 175u8);
+            SDL_RenderFillRect(ren, &overlay);
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+
+            let card = SDL_FRect {
+                x: bx + (bw * 0.5f32) - 140.0f32,
+                y: by + (bh * 0.5f32) - 42.0f32,
+                w: 280.0f32,
+                h: 84.0f32,
+            };
+            SDL_SetRenderDrawColor(ren, 30u8, 38u8, 52u8, 255u8);
+            SDL_RenderFillRect(ren, &card);
+            SDL_SetRenderDrawColor(ren, 230u8, 235u8, 245u8, 255u8);
+            SDL_RenderRect(ren, &card);
+
+            if self->game_over {
+                SDL_SetRenderDrawColor(ren, 255u8, 100u8, 100u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 104.0f32, card.y + 18.0f32, c"GAME OVER");
+                SDL_SetRenderDrawColor(ren, 235u8, 240u8, 250u8, 255u8);
+                SDL_RenderDebugTextFormat(ren, card.x + 56.0f32, card.y + 40.0f32,
+                                          c"SCORE: %d  BEST: %d", self->score, self->best_score);
+                SDL_SetRenderDrawColor(ren, 170u8, 200u8, 235u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 36.0f32, card.y + 60.0f32,
+                                    c"Press R / ENTER / SPACE to retry");
+            } else {
+                SDL_SetRenderDrawColor(ren, 250u8, 215u8, 95u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 114.0f32, card.y + 24.0f32, c"PAUSED");
+                SDL_SetRenderDrawColor(ren, 200u8, 215u8, 235u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 68.0f32, card.y + 48.0f32, c"Press P to resume");
+            }
+        }
+
+        SDL_RenderPresent(ren);
+    }
+}
+
+fn parse_max_frames(argc: i32, argv: const *const *u8) -> i32 {
+    let i = 1;
+    while i < argc {
+        if strcmp(argv[i], c"--frames") == 0 && (i + 1) < argc {
+            let n = atoi(argv[i + 1]);
+            if n > 0 { return n; }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main(argc: i32, argv: const *const *u8) -> i32 {
+    let max_frames = parse_max_frames(argc, argv);
+
+    if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
+        fprintf(stderr, c"SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    let win: *SDL_Window = null::<SDL_Window>();
+    let ren: *SDL_Renderer = null::<SDL_Renderer>();
+    if !SDL_CreateWindowAndRenderer(c"Krust Snake (SDL3)", WIN_W, WIN_H, 0u64, &win, &ren) {
+        fprintf(stderr, c"SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(ren, 1);
+
+    let now = SDL_GetTicks();
+    let game = SnakeGame {
+        body: [Cell { x: 0, y: 0 }; 352],
+        len: 0usize,
+        dir: Dir::Right,
+        next_dir: Dir::Right,
+        food: Cell { x: 10, y: 8 },
+        score: 0,
+        best_score: 0,
+        paused: false,
+        game_over: false,
+        rng_state: now ^ 0x9E3779B97F4A7C15u64,
+        last_step_ms: now,
+    };
+    let gp: *SnakeGame = &game;
+    if gp->rng_state == 0u64 {
+        gp->rng_state = 0xCAFEBABE12345678u64;
+    }
+    gp->reset(now);
+
+    let running = true;
+    let frames = 0;
+    let ev = SDL_Event { padding: [0u64; 16] };
+
+    while running {
+        while SDL_PollEvent(&ev) {
+            let et = ev.ev_type;
+            if et == SDL_EVENT_QUIT || et == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+                running = false;
+            } else if et == SDL_EVENT_KEY_DOWN {
+                let sc = ev.key.scancode;
+                if sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_Q {
+                    running = false;
+                } else if sc == SDL_SCANCODE_P && !ev.key.repeat {
+                    if !gp->game_over { gp->paused = !gp->paused; }
+                } else if sc == SDL_SCANCODE_R && !ev.key.repeat {
+                    gp->reset(SDL_GetTicks());
+                } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_SPACE) && gp->game_over {
+                    gp->reset(SDL_GetTicks());
+                } else if sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_W {
+                    gp->queue_dir(Dir::Up);
+                } else if sc == SDL_SCANCODE_RIGHT || sc == SDL_SCANCODE_D {
+                    gp->queue_dir(Dir::Right);
+                } else if sc == SDL_SCANCODE_DOWN || sc == SDL_SCANCODE_S {
+                    gp->queue_dir(Dir::Down);
+                } else if sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_A {
+                    gp->queue_dir(Dir::Left);
+                }
+            }
+        }
+
+        let t = SDL_GetTicks();
+        if (t - gp->last_step_ms) >= gp->step_interval_ms() {
+            gp->last_step_ms = t;
+            gp->step();
+        } else if max_frames > 0 && frames == 2 {
+            // Exercise movement tick during headless smoke runs
+            gp->step();
+        }
+
+        gp->render(ren);
+        SDL_Delay(12u32);
+
+        frames += 1;
+        if max_frames > 0 && frames >= max_frames {
+            running = false;
+        }
+    }
+
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    0
+}

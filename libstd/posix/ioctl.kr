@@ -1,0 +1,11 @@
+// POSIX/Linux <sys/ioctl.h> (verified on Linux x86_64 glibc)
+
+const TIOCGWINSZ: u64 = 21523u64;
+const TIOCSWINSZ: u64 = 21524u64;
+const FIONREAD: u64 = 21531u64;
+const FIONBIO: u64 = 21537u64;
+
+#[link("c")]
+extern "C" {
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+}

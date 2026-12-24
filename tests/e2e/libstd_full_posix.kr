@@ -1,0 +1,153 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: posix=ok
+
+import "std.kr";
+
+extern "C" fn thread_worker(arg: *void) -> *void {
+    let p = arg as *i32;
+    *p = *p + 10;
+    null::<void>()
+}
+
+fn main() -> i32 {
+    // unistd + utsname + resource
+    kassert(getpid() > 0, c"getpid");
+    kassert(sysconf(_SC_PAGESIZE) >= 4096i64, c"sysconf");
+    let un = utsname {
+        sysname: [0u8; 65], nodename: [0u8; 65], release: [0u8; 65],
+        version: [0u8; 65], machine: [0u8; 65], domainname: [0u8; 65],
+    };
+    kassert(uname(&un) == 0 && strlen(&un.sysname[0]) > 0usize, c"uname");
+    let rl = rlimit { rlim_cur: 0u64, rlim_max: 0u64 };
+    kassert(getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 0u64, c"getrlimit");
+
+    // pipe2 + writev/readv + poll + fd_set
+    let fds: [i32; 2] = [0; 2];
+    kassert(pipe2(&fds[0], O_CLOEXEC) == 0, c"pipe2");
+    let msg = c"hi!";
+    let iov = iovec { iov_base: msg as *void, iov_len: 3usize };
+    kassert(writev(fds[1], &iov, 1) == 3isize, c"writev");
+
+    let pfd = pollfd { fd: fds[0], events: POLLIN, revents: 0i16 };
+    kassert(poll(&pfd, 1u64, 100) == 1 && (pfd.revents & POLLIN) != 0i16, c"poll");
+
+    let set = fd_set { fds_bits: [0u64; 16] };
+    fd_zero(&set);
+    fd_add(fds[0], &set);
+    kassert(fd_isset(fds[0], &set), c"fd_isset");
+    fd_clr(fds[0], &set);
+    kassert(!fd_isset(fds[0], &set), c"fd_clr");
+
+    let rbuf: [u8; 8] = [0u8; 8];
+    let riov = iovec { iov_base: &rbuf[0] as *void, iov_len: 3usize };
+    kassert(readv(fds[0], &riov, 1) == 3isize && strcmp(&rbuf[0], c"hi!") == 0, c"readv");
+    close(fds[0]);
+    close(fds[1]);
+
+    // stat + fstat on /proc/version + dirent on /proc/self
+    let st = stat_t {
+        st_dev: 0u64, st_ino: 0u64, st_nlink: 0u64, st_mode: 0u32,
+        st_uid: 0u32, st_gid: 0u32, __pad0: 0, st_rdev: 0u64,
+        st_size: 0i64, st_blksize: 0i64, st_blocks: 0i64,
+        st_atim: timespec { tv_sec: 0i64, tv_nsec: 0i64 },
+        st_mtim: timespec { tv_sec: 0i64, tv_nsec: 0i64 },
+        st_ctim: timespec { tv_sec: 0i64, tv_nsec: 0i64 },
+        __glibc_reserved: [0i64; 3],
+    };
+    kassert(stat(c"/proc", &st) == 0 && s_isdir(st.st_mode), c"stat /proc isdir");
+    let dir = opendir(c"/proc");
+    kassert(dir != null::<DIR>() && readdir(dir) != null::<dirent>(), c"opendir/readdir");
+    closedir(dir);
+
+    // mmap / munmap anonymous
+    let page = mmap(null::<void>(), 4096usize, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0i64);
+    kassert(page != map_failed(), c"mmap");
+    let mp = page as *u8;
+    mp[0] = b'Z';
+    kassert(mp[0] == b'Z', c"mmap rw");
+    kassert(munmap(page, 4096usize) == 0, c"munmap");
+
+    // socketpair + htons/ntohs + inet_pton/inet_ntop
+    let sv: [i32; 2] = [0; 2];
+    kassert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, &sv[0]) == 0, c"socketpair");
+    kassert(send(sv[0], c"ok" as const *void, 2usize, MSG_NOSIGNAL) == 2isize, c"send");
+    let sb: [u8; 4] = [0u8; 4];
+    kassert(recv(sv[1], &sb[0] as *void, 2usize, 0) == 2isize && strcmp(&sb[0], c"ok") == 0, c"recv");
+    close(sv[0]);
+    close(sv[1]);
+
+    kassert(ntohs(htons(8080u16)) == 8080u16, c"htons/ntohs");
+    let addr = in_addr { s_addr: 0u32 };
+    kassert(inet_pton(AF_INET, c"127.0.0.1", &addr as *void) == 1, c"inet_pton");
+    let ipbuf: [u8; 16] = [0u8; 16];
+    kassert(inet_ntop(AF_INET, &addr as const *void, &ipbuf[0], 16u32) != null::<u8>(), c"inet_ntop");
+    kassert(strcmp(&ipbuf[0], c"127.0.0.1") == 0, c"inet_ntop value");
+
+    // fork + waitpid
+    let pid = fork();
+    kassert(pid >= 0, c"fork");
+    if pid == 0 {
+        _exit(7);
+    }
+    let wstatus = 0;
+    kassert(waitpid(pid, &wstatus, 0) == pid, c"waitpid");
+    kassert(w_ifexited(wstatus) && w_exitstatus(wstatus) == 7, c"wait status");
+
+    // signal set & handler helpers
+    let sset = sigset_t { __val: [0u64; 16] };
+    sigemptyset(&sset);
+    sigaddset(&sset, SIGUSR1);
+    kassert(sigismember(&sset, SIGUSR1) == 1, c"sigismember");
+    let _ = sig_dfl();
+    let _ = sig_ign();
+
+    // pthread + mutex
+    let mtx = pthread_mutex_t { _raw: [0u64; 5] };
+    kassert(pthread_mutex_init(&mtx, null::<pthread_mutexattr_t>()) == 0, c"mutex init");
+    pthread_mutex_lock(&mtx);
+    pthread_mutex_unlock(&mtx);
+    pthread_mutex_destroy(&mtx);
+
+    let shared = 32;
+    let tid: pthread_t = 0u64;
+    kassert(pthread_create(&tid, null::<pthread_attr_t>(), thread_worker, &shared as *void) == 0, c"pthread_create");
+    kassert(pthread_join(tid, null::<*void>()) == 0, c"pthread_join");
+    kassert(shared == 42, c"pthread result");
+
+    // regex
+    let rx = regex_t { _raw: [0u64; 8] };
+    kassert(regcomp(&rx, c"krust-[0-9]+", REG_EXTENDED) == 0, c"regcomp");
+    let pm = regmatch_t { rm_so: 0, rm_eo: 0 };
+    kassert(regexec(&rx, c"hello krust-123!", 1usize, &pm, 0) == 0, c"regexec");
+    kassert(pm.rm_so == 6 && pm.rm_eo == 15, c"regmatch bounds");
+    regfree(&rx);
+
+    // dlfcn
+    let self_h = dlopen(null::<u8>(), RTLD_LAZY);
+    kassert(self_h != null::<void>(), c"dlopen self");
+    kassert(dlsym(self_h, c"printf") != null::<void>(), c"dlsym printf");
+    dlclose(self_h);
+
+    // epoll + eventfd + getrandom
+    let efd = eventfd(0u32, EFD_CLOEXEC);
+    kassert(efd >= 0, c"eventfd");
+    let ep = epoll_create1(EPOLL_CLOEXEC);
+    kassert(ep >= 0, c"epoll_create1");
+    let ev = epoll_event { events: EPOLLIN, data: 99u64 };
+    kassert(epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) == 0, c"epoll_ctl");
+    kassert(eventfd_write(efd, 5u64) == 0, c"eventfd_write");
+    let out_ev = epoll_event { events: 0u32, data: 0u64 };
+    kassert(epoll_wait(ep, &out_ev, 1, 100) == 1 && out_ev.data == 99u64, c"epoll_wait");
+    let eval: u64 = 0u64;
+    kassert(eventfd_read(efd, &eval) == 0 && eval == 5u64, c"eventfd_read");
+    close(ep);
+    close(efd);
+
+    let rbytes: [u8; 16] = [0u8; 16];
+    kassert(getrandom(&rbytes[0] as *void, 16usize, 0u32) == 16isize, c"getrandom");
+
+    puts(c"posix=ok");
+    0
+}

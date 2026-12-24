@@ -1,0 +1,17 @@
+// Standard C <inttypes.h>
+
+import "types.kr";
+
+#[repr(C)]
+struct imaxdiv_t {
+    quot: intmax_t,
+    rem: intmax_t,
+}
+
+#[link("c")]
+extern "C" {
+    fn imaxabs(j: intmax_t) -> intmax_t;
+    fn imaxdiv(numer: intmax_t, denom: intmax_t) -> imaxdiv_t;
+    fn strtoimax(nptr: const *u8, endptr: **u8, base: i32) -> intmax_t;
+    fn strtoumax(nptr: const *u8, endptr: **u8, base: i32) -> uintmax_t;
+}

@@ -1,0 +1,11 @@
+// KRUST_FLAGS: -O0
+// CHECK: define linkonce_odr i32 @_KR_2id_G_i32(
+// CHECK: define linkonce_odr i64 @_KR_2id_G_i64(
+
+fn id<T>(x: T) -> T { x }
+
+fn main() -> i32 {
+    let a = id::<i32>(1);
+    let b = id::<i64>(2i64);
+    a + (b as i32)
+}

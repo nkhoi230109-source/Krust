@@ -1,0 +1,22 @@
+// Standard C99 <fenv.h> (auto-links libm via #[link("m")])
+
+const FE_INVALID: i32 = 1;
+const FE_DIVBYZERO: i32 = 4;
+const FE_OVERFLOW: i32 = 8;
+const FE_UNDERFLOW: i32 = 16;
+const FE_INEXACT: i32 = 32;
+const FE_ALL_EXCEPT: i32 = 61;
+
+const FE_TONEAREST: i32 = 0;
+const FE_DOWNWARD: i32 = 1024;
+const FE_UPWARD: i32 = 2048;
+const FE_TOWARDZERO: i32 = 3072;
+
+#[link("m")]
+extern "C" {
+    fn feclearexcept(excepts: i32) -> i32;
+    fn fetestexcept(excepts: i32) -> i32;
+    fn feraiseexcept(excepts: i32) -> i32;
+    fn fegetround() -> i32;
+    fn fesetround(rounding_mode: i32) -> i32;
+}

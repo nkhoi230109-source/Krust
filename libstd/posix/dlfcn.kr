@@ -1,0 +1,26 @@
+// POSIX <dlfcn.h> (auto-links libdl via #[link("dl")])
+
+const RTLD_LAZY: i32 = 1;
+const RTLD_NOW: i32 = 2;
+const RTLD_NOLOAD: i32 = 4;
+const RTLD_GLOBAL: i32 = 256;
+const RTLD_LOCAL: i32 = 0;
+const RTLD_NODELETE: i32 = 4096;
+
+// Verified size=32, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct Dl_info {
+    dli_fname: const *u8,
+    dli_fbase: *void,
+    dli_sname: const *u8,
+    dli_saddr: *void,
+}
+
+#[link("dl")]
+extern "C" {
+    fn dlopen(filename: const *u8, flags: i32) -> *void;
+    fn dlsym(handle: *void, symbol: const *u8) -> *void;
+    fn dlclose(handle: *void) -> i32;
+    fn dlerror() -> *u8;
+    fn dladdr(addr: const *void, info: *Dl_info) -> i32;
+}

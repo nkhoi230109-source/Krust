@@ -1,0 +1,38 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: arr=30 ptr_add=50 off=8 sz=16 al=8 null=1
+
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+#[repr(C)]
+struct Node {
+    tag: i32,
+    val: i64,
+}
+
+fn ptr_add<T>(base: *T, count: isize) -> *T {
+    let bytes = base as *u8;
+    let stride = sizeof(T) as isize;
+    bytes.offset(count * stride) as *T
+}
+
+fn read_const(p: const *i32) -> i32 {
+    *p
+}
+
+fn main() -> i32 {
+    let arr: [i32; 5] = [10, 20, 30, 40, 50];
+    let p: *i32 = &arr[0];
+    let p2 = ptr_add::<i32>(p, 2);
+    let p4 = p.offset(4);
+    let c = read_const(p2);
+
+    let np: *Node = null::<Node>();
+    let is_n = if np == null::<Node>() { 1 } else { 0 };
+
+    printf(c"arr=%d ptr_add=%d off=%zu sz=%zu al=%zu null=%d\n",
+           c, *p4, offsetof(Node, val), sizeof(Node), alignof(Node), is_n);
+    0
+}

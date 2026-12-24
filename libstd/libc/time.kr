@@ -1,0 +1,101 @@
+// Standard C & POSIX <time.h> and <sys/time.h> (Linux x86_64 glibc)
+
+import "types.kr";
+
+const CLOCK_REALTIME: clockid_t = 0;
+const CLOCK_MONOTONIC: clockid_t = 1;
+const CLOCK_PROCESS_CPUTIME_ID: clockid_t = 2;
+const CLOCK_THREAD_CPUTIME_ID: clockid_t = 3;
+const CLOCK_MONOTONIC_RAW: clockid_t = 4;
+const CLOCK_REALTIME_COARSE: clockid_t = 5;
+const CLOCK_MONOTONIC_COARSE: clockid_t = 6;
+const CLOCK_BOOTTIME: clockid_t = 7;
+
+const TIMER_ABSTIME: i32 = 1;
+const CLOCKS_PER_SEC: clock_t = 1000000i64;
+
+const ITIMER_REAL: i32 = 0;
+const ITIMER_VIRTUAL: i32 = 1;
+const ITIMER_PROF: i32 = 2;
+
+#[repr(C)]
+struct timespec {
+    tv_sec: time_t,
+    tv_nsec: i64,
+}
+
+#[repr(C)]
+struct timeval {
+    tv_sec: time_t,
+    tv_usec: suseconds_t,
+}
+
+#[repr(C)]
+struct itimerspec {
+    it_interval: timespec,
+    it_value: timespec,
+}
+
+#[repr(C)]
+struct itimerval {
+    it_interval: timeval,
+    it_value: timeval,
+}
+
+#[repr(C)]
+struct timezone {
+    tz_minuteswest: i32,
+    tz_dsttime: i32,
+}
+
+// Verified size=56, align=8 on Linux x86_64 glibc
+#[repr(C)]
+struct tm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: const *u8,
+}
+
+#[link("c")]
+extern "C" {
+    fn clock() -> clock_t;
+    fn time(tloc: *time_t) -> time_t;
+    fn difftime(time1: time_t, time0: time_t) -> f64;
+    fn mktime(tm_ptr: *tm) -> time_t;
+    fn timegm(tm_ptr: *tm) -> time_t;
+    fn gmtime(timep: const *time_t) -> *tm;
+    fn gmtime_r(timep: const *time_t, result: *tm) -> *tm;
+    fn localtime(timep: const *time_t) -> *tm;
+    fn localtime_r(timep: const *time_t, result: *tm) -> *tm;
+    fn asctime(tm_ptr: const *tm) -> *u8;
+    fn asctime_r(tm_ptr: const *tm, buf: *u8) -> *u8;
+    fn ctime(timep: const *time_t) -> *u8;
+    fn ctime_r(timep: const *time_t, buf: *u8) -> *u8;
+    fn strftime(s: *u8, max: usize, format: const *u8, tm_ptr: const *tm) -> usize;
+    fn strptime(s: const *u8, format: const *u8, tm_ptr: *tm) -> *u8;
+    fn tzset();
+
+    fn nanosleep(req: const *timespec, rem: *timespec) -> i32;
+    fn clock_gettime(clk_id: clockid_t, tp: *timespec) -> i32;
+    fn clock_settime(clk_id: clockid_t, tp: const *timespec) -> i32;
+    fn clock_getres(clk_id: clockid_t, res: *timespec) -> i32;
+    fn clock_nanosleep(clk_id: clockid_t, flags: i32, req: const *timespec, rem: *timespec) -> i32;
+
+    fn gettimeofday(tv: *timeval, tz: *timezone) -> i32;
+    fn settimeofday(tv: const *timeval, tz: const *timezone) -> i32;
+    fn getitimer(which: i32, curr_value: *itimerval) -> i32;
+    fn setitimer(which: i32, new_value: const *itimerval, old_value: *itimerval) -> i32;
+    fn timer_create(clockid: clockid_t, sevp: *void, timerid: *timer_t) -> i32;
+    fn timer_delete(timerid: timer_t) -> i32;
+    fn timer_settime(timerid: timer_t, flags: i32, new_value: const *itimerspec, old_value: *itimerspec) -> i32;
+    fn timer_gettime(timerid: timer_t, curr_value: *itimerspec) -> i32;
+    fn timer_getoverrun(timerid: timer_t) -> i32;
+}

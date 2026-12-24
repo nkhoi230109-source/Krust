@@ -1,0 +1,23 @@
+// Standard C <wchar.h>
+
+import "types.kr";
+
+#[link("c")]
+extern "C" {
+    fn wcslen(s: const *wchar_t) -> usize;
+    fn wcscpy(dest: *wchar_t, src: const *wchar_t) -> *wchar_t;
+    fn wcsncpy(dest: *wchar_t, src: const *wchar_t, n: usize) -> *wchar_t;
+    fn wcscat(dest: *wchar_t, src: const *wchar_t) -> *wchar_t;
+    fn wcscmp(s1: const *wchar_t, s2: const *wchar_t) -> i32;
+    fn wcsncmp(s1: const *wchar_t, s2: const *wchar_t, n: usize) -> i32;
+    fn wcschr(wcs: const *wchar_t, wc: wchar_t) -> *wchar_t;
+    fn wcsrchr(wcs: const *wchar_t, wc: wchar_t) -> *wchar_t;
+    fn wcsstr(haystack: const *wchar_t, needle: const *wchar_t) -> *wchar_t;
+    fn wmemcpy(dest: *wchar_t, src: const *wchar_t, n: usize) -> *wchar_t;
+    fn wmemmove(dest: *wchar_t, src: const *wchar_t, n: usize) -> *wchar_t;
+    fn wmemset(wcs: *wchar_t, wc: wchar_t, n: usize) -> *wchar_t;
+    fn wmemcmp(s1: const *wchar_t, s2: const *wchar_t, n: usize) -> i32;
+    fn wmemchr(s: const *wchar_t, c: wchar_t, n: usize) -> *wchar_t;
+    fn btowc(c: i32) -> wint_t;
+    fn wctob(c: wint_t) -> i32;
+}

@@ -1,0 +1,684 @@
+// Tetris (Xep Hinh) written in Krust using SDL3
+// Build:   ./build/krustc examples/tetris.kr -O2 -o tetris
+// Play:    ./tetris
+// Controls: Left/Right (A/D) move, Up/W/X rotate, Down/S soft drop, Space hard drop,
+//           C/Z hold piece, P pause, R/Enter restart, Q/Esc quit
+// Smoke:   SDL_VIDEODRIVER=dummy ./tetris --frames 10
+
+import "../libstd/SDL3/sdl3.kr";
+import "../libstd/libc/stdio.kr";
+import "../libstd/libc/stdlib.kr";
+import "../libstd/libc/string.kr";
+
+const BOARD_W: i32 = 10;
+const BOARD_H: i32 = 20;
+const CELL: i32 = 28;
+const BOARD_X: i32 = 20;
+const BOARD_Y: i32 = 44;
+const PANEL_X: i32 = 320;
+const WIN_W: i32 = 500;
+const WIN_H: i32 = 628;
+
+// 7 classic tetrominoes encoded as 4x4 bitmasks (16 bits per rotation, row-major MSB=top-left)
+// Pieces: 0=I, 1=O, 2=T, 3=S, 4=Z, 5=J, 6=L
+fn piece_mask(kind: i32, rot: i32) -> u16 {
+    let r = rot & 3;
+    match kind {
+        0 => match r { // I
+            0 => 0x0F00u16,
+            1 => 0x2222u16,
+            2 => 0x00F0u16,
+            _ => 0x4444u16,
+        },
+        1 => 0x6600u16, // O
+        2 => match r { // T
+            0 => 0x4E00u16,
+            1 => 0x4640u16,
+            2 => 0x0E40u16,
+            _ => 0x4C40u16,
+        },
+        3 => match r { // S
+            0 => 0x6C00u16,
+            1 => 0x4620u16,
+            2 => 0x06C0u16,
+            _ => 0x8C40u16,
+        },
+        4 => match r { // Z
+            0 => 0xC600u16,
+            1 => 0x2640u16,
+            2 => 0x0C60u16,
+            _ => 0x4C80u16,
+        },
+        5 => match r { // J
+            0 => 0x8E00u16,
+            1 => 0x6440u16,
+            2 => 0x0E20u16,
+            _ => 0x44C0u16,
+        },
+        _ => match r { // L
+            0 => 0x2E00u16,
+            1 => 0x4460u16,
+            2 => 0x0E80u16,
+            _ => 0xC440u16,
+        },
+    }
+}
+
+fn piece_color(kind: i32) -> SDL_Color {
+    match kind {
+        0 => SDL_Color { r: 65u8, g: 225u8, b: 235u8, a: 255u8 },  // I - cyan
+        1 => SDL_Color { r: 245u8, g: 215u8, b: 65u8, a: 255u8 },  // O - yellow
+        2 => SDL_Color { r: 175u8, g: 90u8, b: 235u8, a: 255u8 },  // T - purple
+        3 => SDL_Color { r: 75u8, g: 220u8, b: 105u8, a: 255u8 },  // S - green
+        4 => SDL_Color { r: 235u8, g: 75u8, b: 85u8, a: 255u8 },   // Z - red
+        5 => SDL_Color { r: 75u8, g: 130u8, b: 240u8, a: 255u8 },  // J - blue
+        _ => SDL_Color { r: 245u8, g: 150u8, b: 55u8, a: 255u8 },  // L - orange
+    }
+}
+
+fn mask_has(mask: u16, cx: i32, cy: i32) -> bool {
+    let shift = 15 - (cy * 4 + cx);
+    ((mask >> shift) & 1u16) != 0u16
+}
+
+fn draw_cell(ren: *SDL_Renderer, px: f32, py: f32, sz: f32, col: SDL_Color, alpha: u8) {
+    let outer = SDL_FRect { x: px + 1.0f32, y: py + 1.0f32, w: sz - 2.0f32, h: sz - 2.0f32 };
+    SDL_SetRenderDrawColor(ren, col.r, col.g, col.b, alpha);
+    SDL_RenderFillRect(ren, &outer);
+
+    if alpha == 255u8 {
+        // Subtle bevel top/left highlight
+        let hi_r = (col.r as i32) + 45;
+        let hi_g = (col.g as i32) + 45;
+        let hi_b = (col.b as i32) + 45;
+        if hi_r > 255 { hi_r = 255; }
+        if hi_g > 255 { hi_g = 255; }
+        if hi_b > 255 { hi_b = 255; }
+        SDL_SetRenderDrawColor(ren, hi_r as u8, hi_g as u8, hi_b as u8, 255u8);
+        SDL_RenderLine(ren, outer.x, outer.y, outer.x + outer.w - 1.0f32, outer.y);
+        SDL_RenderLine(ren, outer.x, outer.y, outer.x, outer.y + outer.h - 1.0f32);
+
+        // Subtle shadow bottom/right
+        let lo_r = (col.r as i32) - 55;
+        let lo_g = (col.g as i32) - 55;
+        let lo_b = (col.b as i32) - 55;
+        if lo_r < 0 { lo_r = 0; }
+        if lo_g < 0 { lo_g = 0; }
+        if lo_b < 0 { lo_b = 0; }
+        SDL_SetRenderDrawColor(ren, lo_r as u8, lo_g as u8, lo_b as u8, 255u8);
+        SDL_RenderLine(ren, outer.x, outer.y + outer.h - 1.0f32, outer.x + outer.w - 1.0f32, outer.y + outer.h - 1.0f32);
+        SDL_RenderLine(ren, outer.x + outer.w - 1.0f32, outer.y, outer.x + outer.w - 1.0f32, outer.y + outer.h - 1.0f32);
+    }
+}
+
+struct TetrisGame {
+    board: [i32; 200], // 0 = empty, 1..7 = locked piece kind + 1
+    bag: [i32; 7],
+    bag_pos: i32,
+    cur_kind: i32,
+    cur_rot: i32,
+    cur_x: i32,
+    cur_y: i32,
+    next_kind: i32,
+    hold_kind: i32, // -1 if empty
+    hold_used: bool,
+    score: i32,
+    best_score: i32,
+    lines: i32,
+    level: i32,
+    paused: bool,
+    game_over: bool,
+    rng_state: u64,
+    last_drop_ms: u64,
+}
+
+impl TetrisGame {
+    fn next_rand(*self) -> u32 {
+        let x = self->rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self->rng_state = x;
+        (x >> 16) as u32
+    }
+
+    fn refill_bag(*self) {
+        let i = 0;
+        while i < 7 {
+            self->bag[i] = i;
+            i += 1;
+        }
+        // Fisher-Yates shuffle
+        let j = 6;
+        while j > 0 {
+            let k = (self->next_rand() % ((j + 1) as u32)) as i32;
+            let tmp = self->bag[j];
+            self->bag[j] = self->bag[k];
+            self->bag[k] = tmp;
+            j -= 1;
+        }
+        self->bag_pos = 0;
+    }
+
+    fn draw_from_bag(*self) -> i32 {
+        if self->bag_pos >= 7 {
+            self->refill_bag();
+        }
+        let kind = self->bag[self->bag_pos];
+        self->bag_pos += 1;
+        kind
+    }
+
+    fn collides(*self, kind: i32, rot: i32, px: i32, py: i32) -> bool {
+        let m = piece_mask(kind, rot);
+        let cy = 0;
+        while cy < 4 {
+            let cx = 0;
+            while cx < 4 {
+                if mask_has(m, cx, cy) {
+                    let bx = px + cx;
+                    let by = py + cy;
+                    if bx < 0 || bx >= BOARD_W || by >= BOARD_H {
+                        return true;
+                    }
+                    if by >= 0 && self->board[(by * BOARD_W + bx) as usize] != 0 {
+                        return true;
+                    }
+                }
+                cx += 1;
+            }
+            cy += 1;
+        }
+        false
+    }
+
+    fn spawn_piece(*self, kind: i32) {
+        self->cur_kind = kind;
+        self->cur_rot = 0;
+        self->cur_x = 3;
+        self->cur_y = -1;
+        self->hold_used = false;
+        if self->collides(self->cur_kind, self->cur_rot, self->cur_x, self->cur_y) {
+            self->cur_y = 0;
+            if self->collides(self->cur_kind, self->cur_rot, self->cur_x, self->cur_y) {
+                self->game_over = true;
+                if self->score > self->best_score { self->best_score = self->score; }
+            }
+        }
+    }
+
+    fn reset(*self, now_ms: u64) {
+        let i: usize = 0usize;
+        while i < 200usize {
+            self->board[i] = 0;
+            i += 1usize;
+        }
+        self->score = 0;
+        self->lines = 0;
+        self->level = 1;
+        self->hold_kind = -1;
+        self->hold_used = false;
+        self->paused = false;
+        self->game_over = false;
+        self->bag_pos = 7;
+        self->refill_bag();
+        let first = self->draw_from_bag();
+        self->next_kind = self->draw_from_bag();
+        self->spawn_piece(first);
+        self->last_drop_ms = now_ms;
+    }
+
+    fn drop_interval_ms(*self) -> u64 {
+        let ms = 680 - (self->level - 1) * 58;
+        if ms < 80 { return 80u64; }
+        ms as u64
+    }
+
+    fn try_move(*self, dx: i32, dy: i32) -> bool {
+        let nx = self->cur_x + dx;
+        let ny = self->cur_y + dy;
+        if !self->collides(self->cur_kind, self->cur_rot, nx, ny) {
+            self->cur_x = nx;
+            self->cur_y = ny;
+            return true;
+        }
+        false
+    }
+
+    fn try_rotate(*self) {
+        let nrot = (self->cur_rot + 1) & 3;
+        // Basic wall kick offsets: 0, -1, +1, -2, +2
+        let kicks: [i32; 5] = [0, -1, 1, -2, 2];
+        let i: usize = 0usize;
+        while i < 5usize {
+            let nx = self->cur_x + kicks[i];
+            if !self->collides(self->cur_kind, nrot, nx, self->cur_y) {
+                self->cur_x = nx;
+                self->cur_rot = nrot;
+                return;
+            }
+            i += 1usize;
+        }
+    }
+
+    fn clear_lines(*self) {
+        let cleared = 0;
+        let y = BOARD_H - 1;
+        while y >= 0 {
+            let full = true;
+            let x = 0;
+            while x < BOARD_W {
+                if self->board[(y * BOARD_W + x) as usize] == 0 {
+                    full = false;
+                }
+                x += 1;
+            }
+            if full {
+                cleared += 1;
+                let yy = y;
+                while yy > 0 {
+                    let xx = 0;
+                    while xx < BOARD_W {
+                        self->board[(yy * BOARD_W + xx) as usize] =
+                            self->board[((yy - 1) * BOARD_W + xx) as usize];
+                        xx += 1;
+                    }
+                    yy -= 1;
+                }
+                let xx0 = 0;
+                while xx0 < BOARD_W {
+                    self->board[xx0 as usize] = 0;
+                    xx0 += 1;
+                }
+                // Re-check same row index after shifting down
+            } else {
+                y -= 1;
+            }
+        }
+        if cleared > 0 {
+            let bonus = match cleared {
+                1 => 100,
+                2 => 300,
+                3 => 500,
+                _ => 800,
+            };
+            self->score += bonus * self->level;
+            self->lines += cleared;
+            self->level = 1 + (self->lines / 10);
+            if self->score > self->best_score {
+                self->best_score = self->score;
+            }
+        }
+    }
+
+    fn lock_piece(*self) {
+        let m = piece_mask(self->cur_kind, self->cur_rot);
+        let cy = 0;
+        while cy < 4 {
+            let cx = 0;
+            while cx < 4 {
+                if mask_has(m, cx, cy) {
+                    let bx = self->cur_x + cx;
+                    let by = self->cur_y + cy;
+                    if by >= 0 && by < BOARD_H && bx >= 0 && bx < BOARD_W {
+                        self->board[(by * BOARD_W + bx) as usize] = self->cur_kind + 1;
+                    } else if by < 0 {
+                        self->game_over = true;
+                        if self->score > self->best_score { self->best_score = self->score; }
+                        return;
+                    }
+                }
+                cx += 1;
+            }
+            cy += 1;
+        }
+        self->clear_lines();
+        let nxt = self->next_kind;
+        self->next_kind = self->draw_from_bag();
+        self->spawn_piece(nxt);
+    }
+
+    fn hard_drop(*self, now_ms: u64) {
+        let dist = 0;
+        while self->try_move(0, 1) {
+            dist += 1;
+        }
+        self->score += dist * 2;
+        if self->score > self->best_score { self->best_score = self->score; }
+        self->lock_piece();
+        self->last_drop_ms = now_ms;
+    }
+
+    fn hold_piece(*self) {
+        if self->hold_used || self->game_over {
+            return;
+        }
+        if self->hold_kind < 0 {
+            self->hold_kind = self->cur_kind;
+            let nxt = self->next_kind;
+            self->next_kind = self->draw_from_bag();
+            self->spawn_piece(nxt);
+        } else {
+            let swap = self->hold_kind;
+            self->hold_kind = self->cur_kind;
+            self->spawn_piece(swap);
+        }
+        self->hold_used = true;
+    }
+
+    fn ghost_y(*self) -> i32 {
+        let gy = self->cur_y;
+        while !self->collides(self->cur_kind, self->cur_rot, self->cur_x, gy + 1) {
+            gy += 1;
+        }
+        gy
+    }
+
+    fn draw_preview_box(*self, ren: *SDL_Renderer, x: f32, y: f32, title: const *u8, kind: i32) {
+        SDL_SetRenderDrawColor(ren, 175u8, 190u8, 215u8, 255u8);
+        SDL_RenderDebugText(ren, x, y, title);
+        let box = SDL_FRect { x, y: y + 14.0f32, w: 140.0f32, h: 92.0f32 };
+        SDL_SetRenderDrawColor(ren, 26u8, 32u8, 44u8, 255u8);
+        SDL_RenderFillRect(ren, &box);
+        SDL_SetRenderDrawColor(ren, 75u8, 92u8, 122u8, 255u8);
+        SDL_RenderRect(ren, &box);
+        if kind < 0 {
+            return;
+        }
+        let m = piece_mask(kind, 0);
+        let col = piece_color(kind);
+        let psz = 20.0f32;
+        let ox = box.x + 30.0f32;
+        let oy = box.y + 18.0f32;
+        if kind == 1 { ox += 10.0f32; }
+        let cy = 0;
+        while cy < 4 {
+            let cx = 0;
+            while cx < 4 {
+                if mask_has(m, cx, cy) {
+                    draw_cell(ren, ox + (cx as f32) * psz, oy + (cy as f32) * psz, psz, col, 255u8);
+                }
+                cx += 1;
+            }
+            cy += 1;
+        }
+    }
+
+    fn render(*self, ren: *SDL_Renderer) {
+        SDL_SetRenderDrawColor(ren, 16u8, 20u8, 28u8, 255u8);
+        SDL_RenderClear(ren);
+
+        // Header title
+        SDL_SetRenderDrawColor(ren, 235u8, 240u8, 250u8, 255u8);
+        SDL_RenderDebugText(ren, BOARD_X as f32, 16.0f32, c"KRUST TETRIS");
+
+        // Board background + subtle grid lines
+        let bx = BOARD_X as f32;
+        let by = BOARD_Y as f32;
+        let bw = (BOARD_W * CELL) as f32;
+        let bh = (BOARD_H * CELL) as f32;
+        let bg = SDL_FRect { x: bx, y: by, w: bw, h: bh };
+        SDL_SetRenderDrawColor(ren, 24u8, 29u8, 39u8, 255u8);
+        SDL_RenderFillRect(ren, &bg);
+
+        SDL_SetRenderDrawColor(ren, 34u8, 41u8, 55u8, 255u8);
+        let gx = 1;
+        while gx < BOARD_W {
+            let lx = bx + (gx * CELL) as f32;
+            SDL_RenderLine(ren, lx, by, lx, by + bh);
+            gx += 1;
+        }
+        let gy = 1;
+        while gy < BOARD_H {
+            let ly = by + (gy * CELL) as f32;
+            SDL_RenderLine(ren, bx, ly, bx + bw, ly);
+            gy += 1;
+        }
+
+        // Locked cells
+        let y = 0;
+        while y < BOARD_H {
+            let x = 0;
+            while x < BOARD_W {
+                let v = self->board[(y * BOARD_W + x) as usize];
+                if v != 0 {
+                    draw_cell(ren, bx + (x * CELL) as f32, by + (y * CELL) as f32,
+                              CELL as f32, piece_color(v - 1), 255u8);
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+
+        // Ghost piece (translucent drop preview)
+        let m = piece_mask(self->cur_kind, self->cur_rot);
+        let cur_col = piece_color(self->cur_kind);
+        if !self->game_over {
+            let ghost = self->ghost_y();
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            let py = 0;
+            while py < 4 {
+                let px = 0;
+                while px < 4 {
+                    if mask_has(m, px, py) && (ghost + py) >= 0 {
+                        draw_cell(ren,
+                                  bx + ((self->cur_x + px) * CELL) as f32,
+                                  by + ((ghost + py) * CELL) as f32,
+                                  CELL as f32, cur_col, 62u8);
+                    }
+                    px += 1;
+                }
+                py += 1;
+            }
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+
+            // Active piece
+            let ay = 0;
+            while ay < 4 {
+                let ax = 0;
+                while ax < 4 {
+                    if mask_has(m, ax, ay) && (self->cur_y + ay) >= 0 {
+                        draw_cell(ren,
+                                  bx + ((self->cur_x + ax) * CELL) as f32,
+                                  by + ((self->cur_y + ay) * CELL) as f32,
+                                  CELL as f32, cur_col, 255u8);
+                    }
+                    ax += 1;
+                }
+                ay += 1;
+            }
+        }
+
+        // Board outer frame
+        let border = SDL_FRect { x: bx - 1.0f32, y: by - 1.0f32, w: bw + 2.0f32, h: bh + 2.0f32 };
+        SDL_SetRenderDrawColor(ren, 100u8, 120u8, 155u8, 255u8);
+        SDL_RenderRect(ren, &border);
+
+        // Side panel
+        let px = PANEL_X as f32;
+        self->draw_preview_box(ren, px, by, c"NEXT", self->next_kind);
+        self->draw_preview_box(ren, px, by + 124.0f32, c"HOLD", self->hold_kind);
+
+        let stats = SDL_FRect { x: px, y: by + 258.0f32, w: 140.0f32, h: 126.0f32 };
+        SDL_SetRenderDrawColor(ren, 26u8, 32u8, 44u8, 255u8);
+        SDL_RenderFillRect(ren, &stats);
+        SDL_SetRenderDrawColor(ren, 75u8, 92u8, 122u8, 255u8);
+        SDL_RenderRect(ren, &stats);
+
+        SDL_SetRenderDrawColor(ren, 125u8, 225u8, 245u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, px + 12.0f32, stats.y + 16.0f32, c"SCORE: %d", self->score);
+        SDL_SetRenderDrawColor(ren, 240u8, 215u8, 110u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, px + 12.0f32, stats.y + 42.0f32, c"BEST:  %d", self->best_score);
+        SDL_SetRenderDrawColor(ren, 155u8, 235u8, 165u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, px + 12.0f32, stats.y + 68.0f32, c"LINES: %d", self->lines);
+        SDL_SetRenderDrawColor(ren, 215u8, 170u8, 245u8, 255u8);
+        SDL_RenderDebugTextFormat(ren, px + 12.0f32, stats.y + 94.0f32, c"LEVEL: %d", self->level);
+
+        SDL_SetRenderDrawColor(ren, 150u8, 168u8, 195u8, 255u8);
+        let hy = by + 404.0f32;
+        SDL_RenderDebugText(ren, px, hy, c"CONTROLS");
+        SDL_RenderDebugText(ren, px, hy + 20.0f32, c"A/D or L/R: Move");
+        SDL_RenderDebugText(ren, px, hy + 38.0f32, c"W/X/UP: Rotate");
+        SDL_RenderDebugText(ren, px, hy + 56.0f32, c"S/DOWN: Soft Drop");
+        SDL_RenderDebugText(ren, px, hy + 74.0f32, c"SPACE:  Hard Drop");
+        SDL_RenderDebugText(ren, px, hy + 92.0f32, c"C/Z:    Hold");
+        SDL_RenderDebugText(ren, px, hy + 110.0f32, c"P: Pause  R: Reset");
+        SDL_RenderDebugText(ren, px, hy + 128.0f32, c"Q/ESC:  Quit");
+
+        // Overlay card
+        if self->paused || self->game_over {
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(ren, 10u8, 12u8, 18u8, 180u8);
+            SDL_RenderFillRect(ren, &bg);
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+
+            let card = SDL_FRect { x: bx + 20.0f32, y: by + 220.0f32, w: 240.0f32, h: 86.0f32 };
+            SDL_SetRenderDrawColor(ren, 30u8, 38u8, 52u8, 255u8);
+            SDL_RenderFillRect(ren, &card);
+            SDL_SetRenderDrawColor(ren, 230u8, 235u8, 245u8, 255u8);
+            SDL_RenderRect(ren, &card);
+
+            if self->game_over {
+                SDL_SetRenderDrawColor(ren, 255u8, 100u8, 100u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 84.0f32, card.y + 18.0f32, c"GAME OVER");
+                SDL_SetRenderDrawColor(ren, 235u8, 240u8, 250u8, 255u8);
+                SDL_RenderDebugTextFormat(ren, card.x + 68.0f32, card.y + 40.0f32, c"SCORE: %d", self->score);
+                SDL_SetRenderDrawColor(ren, 170u8, 200u8, 235u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 32.0f32, card.y + 62.0f32, c"R / ENTER to restart");
+            } else {
+                SDL_SetRenderDrawColor(ren, 250u8, 215u8, 95u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 94.0f32, card.y + 24.0f32, c"PAUSED");
+                SDL_SetRenderDrawColor(ren, 200u8, 215u8, 235u8, 255u8);
+                SDL_RenderDebugText(ren, card.x + 48.0f32, card.y + 48.0f32, c"Press P to resume");
+            }
+        }
+
+        SDL_RenderPresent(ren);
+    }
+}
+
+fn parse_max_frames(argc: i32, argv: const *const *u8) -> i32 {
+    let i = 1;
+    while i < argc {
+        if strcmp(argv[i], c"--frames") == 0 && (i + 1) < argc {
+            let n = atoi(argv[i + 1]);
+            if n > 0 { return n; }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main(argc: i32, argv: const *const *u8) -> i32 {
+    let max_frames = parse_max_frames(argc, argv);
+
+    if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) {
+        fprintf(stderr, c"SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    let win: *SDL_Window = null::<SDL_Window>();
+    let ren: *SDL_Renderer = null::<SDL_Renderer>();
+    if !SDL_CreateWindowAndRenderer(c"Krust Tetris (SDL3)", WIN_W, WIN_H, 0u64, &win, &ren) {
+        fprintf(stderr, c"SDL_CreateWindowAndRenderer failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(ren, 1);
+
+    let now = SDL_GetTicks();
+    let game = TetrisGame {
+        board: [0; 200],
+        bag: [0; 7],
+        bag_pos: 7,
+        cur_kind: 0,
+        cur_rot: 0,
+        cur_x: 3,
+        cur_y: 0,
+        next_kind: 1,
+        hold_kind: -1,
+        hold_used: false,
+        score: 0,
+        best_score: 0,
+        lines: 0,
+        level: 1,
+        paused: false,
+        game_over: false,
+        rng_state: now ^ 0xD1B54A32D192ED03u64,
+        last_drop_ms: now,
+    };
+    let gp: *TetrisGame = &game;
+    if gp->rng_state == 0u64 {
+        gp->rng_state = 0x123456789ABCDEF0u64;
+    }
+    gp->reset(now);
+
+    let running = true;
+    let frames = 0;
+    let ev = SDL_Event { padding: [0u64; 16] };
+
+    while running {
+        while SDL_PollEvent(&ev) {
+            let et = ev.ev_type;
+            if et == SDL_EVENT_QUIT || et == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+                running = false;
+            } else if et == SDL_EVENT_KEY_DOWN {
+                let sc = ev.key.scancode;
+                if sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_Q {
+                    running = false;
+                } else if sc == SDL_SCANCODE_P && !ev.key.repeat {
+                    if !gp->game_over { gp->paused = !gp->paused; }
+                } else if sc == SDL_SCANCODE_R && !ev.key.repeat {
+                    gp->reset(SDL_GetTicks());
+                } else if gp->game_over && sc == SDL_SCANCODE_RETURN {
+                    gp->reset(SDL_GetTicks());
+                } else if !gp->paused && !gp->game_over {
+                    if sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_A {
+                        let _ = gp->try_move(-1, 0);
+                    } else if sc == SDL_SCANCODE_RIGHT || sc == SDL_SCANCODE_D {
+                        let _ = gp->try_move(1, 0);
+                    } else if sc == SDL_SCANCODE_DOWN || sc == SDL_SCANCODE_S {
+                        if gp->try_move(0, 1) {
+                            gp->score += 1;
+                            if gp->score > gp->best_score { gp->best_score = gp->score; }
+                            gp->last_drop_ms = SDL_GetTicks();
+                        }
+                    } else if sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_W || sc == SDL_SCANCODE_X {
+                        gp->try_rotate();
+                    } else if sc == SDL_SCANCODE_SPACE {
+                        gp->hard_drop(SDL_GetTicks());
+                    } else if sc == SDL_SCANCODE_C || sc == SDL_SCANCODE_Z {
+                        gp->hold_piece();
+                    }
+                }
+            }
+        }
+
+        let t = SDL_GetTicks();
+        if !gp->paused && !gp->game_over {
+            if (t - gp->last_drop_ms) >= gp->drop_interval_ms() {
+                gp->last_drop_ms = t;
+                if !gp->try_move(0, 1) {
+                    gp->lock_piece();
+                }
+            } else if max_frames > 0 && frames == 2 {
+                // Exercise rotation + drop in headless smoke runs
+                gp->try_rotate();
+                gp->hard_drop(t);
+            }
+        }
+
+        gp->render(ren);
+        SDL_Delay(12u32);
+
+        frames += 1;
+        if max_frames > 0 && frames >= max_frames {
+            running = false;
+        }
+    }
+
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    0
+}

@@ -1,0 +1,94 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: libc=ok
+
+import "std.kr";
+
+extern "C" fn cmp_i32(a: const *void, b: const *void) -> i32 {
+    let x = *(a as const *i32);
+    let y = *(b as const *i32);
+    if x < y { return -1; }
+    if x > y { return 1; }
+    0
+}
+
+fn main() -> i32 {
+    // ctype + string + stdlib
+    kassert(isdigit(b'5' as i32) != 0, c"isdigit");
+    kassert(toupper(b'k' as i32) == (b'K' as i32), c"toupper");
+
+    let dup = strdup(c"alpha,beta,gamma");
+    kassert(dup != null::<u8>(), c"strdup");
+    let save: *u8 = null::<u8>();
+    let t1 = strtok_r(dup, c",", &save);
+    let t2 = strtok_r(null::<u8>(), c",", &save);
+    kassert(strcmp(t1, c"alpha") == 0, c"strtok 1");
+    kassert(strcmp(t2, c"beta") == 0, c"strtok 2");
+    free(dup as *void);
+
+    // malloc + qsort + bsearch
+    let arr = malloc(5usize * sizeof(i32)) as *i32;
+    kassert(arr != null::<i32>(), c"malloc");
+    arr[0] = 42;
+    arr[1] = 7;
+    arr[2] = 19;
+    arr[3] = 3;
+    arr[4] = 11;
+    qsort(arr as *void, 5usize, sizeof(i32), cmp_i32);
+    kassert(arr[0] == 3 && arr[4] == 42, c"qsort order");
+    let key = 19;
+    let found = bsearch(&key as const *void, arr as const *void, 5usize, sizeof(i32), cmp_i32) as *i32;
+    kassert(found != null::<i32>() && *found == 19, c"bsearch");
+    free(arr as *void);
+
+    // env + numeric conversion + div
+    kassert(setenv(c"KRUST_TEST_ENV", c"1234", 1) == 0, c"setenv");
+    let ev = getenv(c"KRUST_TEST_ENV");
+    kassert(ev != null::<u8>() && atoi(ev) == 1234, c"getenv/atoi");
+    let d = div(17, 5);
+    kassert(d.quot == 3 && d.rem == 2, c"div");
+
+    // math + fenv
+    let hyp = hypot(3.0, 4.0);
+    kassert(fabs(hyp - 5.0) < 1e-12, c"hypot");
+    kassert(fabs(sin(M_PI_2) - 1.0) < 1e-12, c"sin");
+    kassert(isnan_f64(0.0 / 0.0), c"isnan");
+    kassert(isinf_f64(1.0 / 0.0), c"isinf");
+    kassert(isfinite_f64(42.0), c"isfinite");
+    kassert(fegetround() == FE_TONEAREST, c"fegetround");
+
+    // time + strftime
+    let ts = timespec { tv_sec: 0i64, tv_nsec: 0i64 };
+    kassert(clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0i64, c"clock_gettime");
+    let tmv = tm {
+        tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0,
+        tm_year: 0, tm_wday: 0, tm_yday: 0, tm_isdst: 0,
+        tm_gmtoff: 0i64, tm_zone: null::<u8>(),
+    };
+    kassert(gmtime_r(&ts.tv_sec, &tmv) != null::<tm>(), c"gmtime_r");
+    let tbuf: [u8; 32] = [0u8; 32];
+    kassert(strftime(&tbuf[0], sizeof(tbuf), c"%Y", &tmv) == 4usize, c"strftime");
+
+    // stdio memstream / fmemopen
+    let data: [u8; 32] = [0u8; 32];
+    let mem = fmemopen(&data[0] as *void, sizeof(data), c"w+");
+    kassert(mem != null::<FILE>(), c"fmemopen");
+    fprintf(mem, c"n=%d", 99);
+    fflush(mem);
+    fseek(mem, 0i64, SEEK_SET);
+    let parsed = 0;
+    kassert(fscanf(mem, c"n=%d", &parsed) == 1 && parsed == 99, c"fscanf");
+    fclose(mem);
+
+    // errno helper
+    set_errno(EINVAL);
+    kassert(errno() == EINVAL, c"errno");
+
+    // locale + inttypes + wchar
+    kassert(setlocale(LC_ALL, c"C") != null::<u8>(), c"setlocale");
+    kassert(imaxabs(-77i64) == 77i64, c"imaxabs");
+    kassert(btowc(b'A' as i32) == 65u32, c"btowc");
+
+    puts(c"libc=ok");
+    0
+}

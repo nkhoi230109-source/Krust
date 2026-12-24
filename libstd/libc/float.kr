@@ -1,0 +1,22 @@
+// Standard C <float.h> constants (IEEE 754 binary32 / binary64)
+
+const FLT_RADIX: i32 = 2;
+const FLT_MANT_DIG: i32 = 24;
+const FLT_DIG: i32 = 6;
+const FLT_MIN_EXP: i32 = -125;
+const FLT_MAX_EXP: i32 = 128;
+const FLT_MIN_10_EXP: i32 = -37;
+const FLT_MAX_10_EXP: i32 = 38;
+const FLT_EPSILON: f32 = 1.1920929e-7f32;
+const FLT_MIN: f32 = 1.17549435e-38f32;
+const FLT_MAX: f32 = 3.40282347e+38f32;
+
+const DBL_MANT_DIG: i32 = 53;
+const DBL_DIG: i32 = 15;
+const DBL_MIN_EXP: i32 = -1021;
+const DBL_MAX_EXP: i32 = 1024;
+const DBL_MIN_10_EXP: i32 = -307;
+const DBL_MAX_10_EXP: i32 = 308;
+const DBL_EPSILON: f64 = 2.2204460492503131e-16;
+const DBL_MIN: f64 = 2.2250738585072014e-308;
+const DBL_MAX: f64 = 1.7976931348623157e+308;

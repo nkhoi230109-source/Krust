@@ -1,0 +1,161 @@
+// Verbatim demo test from krust_design_and_demo.md
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT_CONTAINS: bytes=
+
+#[repr(C)]
+enum OpenFlag: i32 {
+    RdOnly = 0,
+    WrOnly = 1,
+    RdWr   = 2,
+    Create = 64,
+}
+
+#[repr(C)]
+enum SeekWhence: i32 {
+    Set = 0,
+    Cur = 1,
+    End = 2,
+}
+
+#[repr(C)]
+#[align(8)]
+struct Timespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
+#[repr(C)]
+union SockAddrView {
+    raw: [u8; 128],
+    word: u64,
+}
+
+#[repr(C)]
+union IpcMsg {
+    as_int: i32,
+    as_ptr: *void,
+}
+
+struct RingBuffer<T, const N: usize> {
+    slots: [T; N],
+    head: usize,
+    tail: usize,
+}
+
+impl<T, const N: usize> RingBuffer<T, N> {
+    fn capacity() -> usize {
+        N
+    }
+
+    fn snapshot(self) -> usize {
+        self.head
+    }
+
+    fn reset(*self) {
+        self->head = 0;
+        self->tail = 0;
+    }
+}
+
+static g_bytes_read: i64 = 0;
+
+#[local]
+#[thread_local]
+static g_last_errno: i32 = 0;
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+fn ptr_add<T>(base: *T, count: isize) -> *T {
+    let bytes = base as *u8;
+    let stride = sizeof(T) as isize;
+    bytes.offset(count * stride) as *T
+}
+
+#[link("c")]
+extern "C" {
+    extern static environ: const *const *u8;
+
+    fn open(pathname: const *u8, flags: i32, ...) -> i32;
+    fn read(fd: i32, buf: *void, count: usize) -> isize;
+    fn write(fd: i32, buf: const *void, count: usize) -> isize;
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn close(fd: i32) -> i32;
+    fn snprintf(str: *u8, size: usize, format: const *u8, ...) -> i32;
+    fn vsnprintf(str: *u8, size: usize, format: const *u8, ap: *va_list) -> i32;
+    fn nanosleep(req: const *Timespec, rem: *Timespec) -> i32;
+    fn __errno_location() -> *i32;
+}
+
+extern "C" fn format_prefix(buf: *u8, size: usize, fmt: const *u8, ...) -> i32 {
+    let ap: va_list;
+    let copy_ap: va_list;
+    va_start(&ap, fmt);
+    va_copy(&copy_ap, &ap);
+    let n = vsnprintf(buf, size, fmt, &copy_ap);
+    va_end(&copy_ap);
+    va_end(&ap);
+    n
+}
+
+fn errno_now() -> i32 {
+    let p = __errno_location();
+    g_last_errno = *p;
+    g_last_errno
+}
+
+fn main() -> i32 {
+    let path: const *u8 = c"/etc/hosts";
+    let flags = OpenFlag::RdOnly as i32;
+
+    let fd = open(path, flags);
+    if fd < 0 {
+        let _ = identity::<i32>(errno_now());
+        // Minimal/containerized environments may lack /etc/hosts; fall back to /proc/version
+        fd = open(c"/proc/version", flags);
+        if fd < 0 {
+            return identity::<i32>(errno_now());
+        }
+    }
+
+    let storage = RingBuffer::<u8, 128> {
+        slots: [0; 128],
+        head: 3,
+        tail: 5,
+    };
+    let buf_ptr: *RingBuffer<u8, 128> = &storage;
+
+    buf_ptr->reset();
+    let _ = storage.snapshot();
+
+    let view = SockAddrView { word: 0 };
+    let view_ptr: *SockAddrView = &view;
+    let msg = IpcMsg { as_ptr: null::<void>() };
+    let _ = view_ptr->raw[0];
+    let _ = msg.as_int;
+
+    let dst = ptr_add::<u8>(&storage.slots[0], 0) as *void;
+    let cap = sizeof(storage.slots);
+    let _ = RingBuffer::<u8, 128>::capacity();
+    let n = read(fd, dst, cap);
+
+    if n > 0 {
+        g_bytes_read = g_bytes_read + (n as i64);
+        let _ = lseek(fd, 0, SeekWhence::Set as i32);
+    }
+
+    let log_buf: [u8; 64] = [0; 64];
+    let len = format_prefix(&log_buf[0], sizeof(log_buf), c"bytes=%lld\n", g_bytes_read);
+    if len > 0 {
+        let _ = write(1, &log_buf[0] as const *void, len as usize);
+    }
+    let _ = snprintf(&log_buf[0], sizeof(log_buf), c"ok");
+
+    let req = Timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+    let _ = nanosleep(&req, null::<Timespec>());
+
+    let _ = environ;
+    close(fd);
+    0
+}

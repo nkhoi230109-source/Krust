@@ -1,0 +1,5 @@
+// EXPECT_ERR: E0315
+fn f(p: *void) -> *void {
+    p.offset(1)
+}
+fn main() -> i32 { 0 }

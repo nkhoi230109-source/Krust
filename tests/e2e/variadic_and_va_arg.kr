@@ -1,0 +1,44 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: sum=100 mix=7,3.50,hi
+
+#[link("c")]
+extern "C" {
+    fn printf(fmt: const *u8, ...) -> i32;
+}
+
+extern "C" fn sum_ints(count: i32, ...) -> i32 {
+    let ap: va_list;
+    let cp: va_list;
+    va_start(&ap, count);
+    va_copy(&cp, &ap);
+    let total = 0;
+    let i = 0;
+    while i < count {
+        total += va_arg::<i32>(&cp);
+        i += 1;
+    }
+    va_end(&cp);
+    va_end(&ap);
+    total
+}
+
+extern "C" fn sum_mixed(tag: i32, ...) -> i32 {
+    let ap: va_list;
+    va_start(&ap, tag);
+    let a = va_arg::<i32>(&ap);
+    let b = va_arg::<f64>(&ap);
+    let s = va_arg::<const *u8>(&ap);
+    va_end(&ap);
+    printf(c"mix=%d,%.2f,%s\n", a, b, s);
+    tag
+}
+
+fn main() -> i32 {
+    let s = sum_ints(4, 10, 20, 30, 40);
+    printf(c"sum=%d ", s);
+    let b: i8 = 7i8;
+    let f: f32 = 3.5f32;
+    // Tests C default argument promotions (i8 -> i32, f32 -> f64)!
+    sum_mixed(0, b, f, c"hi");
+    0
+}

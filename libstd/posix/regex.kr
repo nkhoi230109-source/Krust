@@ -1,0 +1,32 @@
+// POSIX <regex.h> (verified on Linux x86_64 glibc)
+
+const REG_EXTENDED: i32 = 1;
+const REG_ICASE: i32 = 2;
+const REG_NEWLINE: i32 = 4;
+const REG_NOSUB: i32 = 8;
+
+const REG_NOTBOL: i32 = 1;
+const REG_NOTEOL: i32 = 2;
+const REG_NOMATCH: i32 = 1;
+
+// Verified size=64, align=8
+#[repr(C)]
+struct regex_t {
+    _raw: [u64; 8],
+}
+
+// Verified size=8, align=4
+#[repr(C)]
+struct regmatch_t {
+    rm_so: i32,
+    rm_eo: i32,
+}
+
+#[link("c")]
+extern "C" {
+    fn regcomp(preg: *regex_t, regex: const *u8, cflags: i32) -> i32;
+    fn regexec(preg: const *regex_t, string: const *u8, nmatch: usize,
+               pmatch: *regmatch_t, eflags: i32) -> i32;
+    fn regerror(errcode: i32, preg: const *regex_t, errbuf: *u8, errbuf_size: usize) -> usize;
+    fn regfree(preg: *regex_t);
+}

@@ -1,0 +1,125 @@
+// Standard C99/C11 <math.h> (auto-links libm via #[link("m")])
+
+const M_E: f64 = 2.7182818284590452354;
+const M_LOG2E: f64 = 1.4426950408889634074;
+const M_LOG10E: f64 = 0.43429448190325182765;
+const M_LN2: f64 = 0.69314718055994530942;
+const M_LN10: f64 = 2.30258509299404568402;
+const M_PI: f64 = 3.14159265358979323846;
+const M_PI_2: f64 = 1.57079632679489661923;
+const M_PI_4: f64 = 0.78539816339744830962;
+const M_SQRT2: f64 = 1.41421356237309504880;
+const M_SQRT1_2: f64 = 0.70710678118654752440;
+
+#[link("m")]
+extern "C" {
+    // Trigonometry (f64)
+    fn sin(x: f64) -> f64;
+    fn cos(x: f64) -> f64;
+    fn tan(x: f64) -> f64;
+    fn asin(x: f64) -> f64;
+    fn acos(x: f64) -> f64;
+    fn atan(x: f64) -> f64;
+    fn atan2(y: f64, x: f64) -> f64;
+
+    // Hyperbolic (f64)
+    fn sinh(x: f64) -> f64;
+    fn cosh(x: f64) -> f64;
+    fn tanh(x: f64) -> f64;
+    fn asinh(x: f64) -> f64;
+    fn acosh(x: f64) -> f64;
+    fn atanh(x: f64) -> f64;
+
+    // Exponential & logarithmic (f64)
+    fn exp(x: f64) -> f64;
+    fn exp2(x: f64) -> f64;
+    fn expm1(x: f64) -> f64;
+    fn log(x: f64) -> f64;
+    fn log2(x: f64) -> f64;
+    fn log10(x: f64) -> f64;
+    fn log1p(x: f64) -> f64;
+    fn frexp(x: f64, exp: *i32) -> f64;
+    fn ldexp(x: f64, exp: i32) -> f64;
+    fn modf(x: f64, iptr: *f64) -> f64;
+    fn scalbn(x: f64, n: i32) -> f64;
+    fn ilogb(x: f64) -> i32;
+    fn logb(x: f64) -> f64;
+
+    // Power & roots (f64)
+    fn pow(x: f64, y: f64) -> f64;
+    fn sqrt(x: f64) -> f64;
+    fn cbrt(x: f64) -> f64;
+    fn hypot(x: f64, y: f64) -> f64;
+
+    // Rounding & remainder (f64)
+    fn ceil(x: f64) -> f64;
+    fn floor(x: f64) -> f64;
+    fn trunc(x: f64) -> f64;
+    fn round(x: f64) -> f64;
+    fn rint(x: f64) -> f64;
+    fn nearbyint(x: f64) -> f64;
+    fn lrint(x: f64) -> i64;
+    fn lround(x: f64) -> i64;
+    fn fabs(x: f64) -> f64;
+    fn fmod(x: f64, y: f64) -> f64;
+    fn remainder(x: f64, y: f64) -> f64;
+    fn remquo(x: f64, y: f64, quo: *i32) -> f64;
+    fn copysign(x: f64, y: f64) -> f64;
+    fn fma(x: f64, y: f64, z: f64) -> f64;
+    fn fmin(x: f64, y: f64) -> f64;
+    fn fmax(x: f64, y: f64) -> f64;
+    fn fdim(x: f64, y: f64) -> f64;
+    fn nextafter(x: f64, y: f64) -> f64;
+    fn nan(tagp: const *u8) -> f64;
+
+    // Special functions (f64)
+    fn erf(x: f64) -> f64;
+    fn erfc(x: f64) -> f64;
+    fn lgamma(x: f64) -> f64;
+    fn tgamma(x: f64) -> f64;
+    fn j0(x: f64) -> f64;
+    fn j1(x: f64) -> f64;
+    fn jn(n: i32, x: f64) -> f64;
+    fn y0(x: f64) -> f64;
+    fn y1(x: f64) -> f64;
+    fn yn(n: i32, x: f64) -> f64;
+
+    // Single precision (f32)
+    fn sinf(x: f32) -> f32;
+    fn cosf(x: f32) -> f32;
+    fn tanf(x: f32) -> f32;
+    fn asinf(x: f32) -> f32;
+    fn acosf(x: f32) -> f32;
+    fn atanf(x: f32) -> f32;
+    fn atan2f(y: f32, x: f32) -> f32;
+    fn sinhf(x: f32) -> f32;
+    fn coshf(x: f32) -> f32;
+    fn tanhf(x: f32) -> f32;
+    fn expf(x: f32) -> f32;
+    fn exp2f(x: f32) -> f32;
+    fn logf(x: f32) -> f32;
+    fn log2f(x: f32) -> f32;
+    fn log10f(x: f32) -> f32;
+    fn powf(x: f32, y: f32) -> f32;
+    fn sqrtf(x: f32) -> f32;
+    fn cbrtf(x: f32) -> f32;
+    fn hypotf(x: f32, y: f32) -> f32;
+    fn ceilf(x: f32) -> f32;
+    fn floorf(x: f32) -> f32;
+    fn truncf(x: f32) -> f32;
+    fn roundf(x: f32) -> f32;
+    fn fabsf(x: f32) -> f32;
+    fn fmodf(x: f32, y: f32) -> f32;
+    fn copysignf(x: f32, y: f32) -> f32;
+    fn fmaf(x: f32, y: f32, z: f32) -> f32;
+    fn fminf(x: f32, y: f32) -> f32;
+    fn fmaxf(x: f32, y: f32) -> f32;
+}
+
+// Macro replacements for IEEE classification
+fn isnan_f64(x: f64) -> bool { x != x }
+fn isnan_f32(x: f32) -> bool { x != x }
+fn isinf_f64(x: f64) -> bool { fabs(x) == (1.0 / 0.0) }
+fn isinf_f32(x: f32) -> bool { fabsf(x) == (1.0f32 / 0.0f32) }
+fn isfinite_f64(x: f64) -> bool { !isnan_f64(x) && !isinf_f64(x) }
+fn isfinite_f32(x: f32) -> bool { !isnan_f32(x) && !isinf_f32(x) }

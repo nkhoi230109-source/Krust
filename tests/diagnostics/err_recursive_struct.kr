@@ -1,0 +1,6 @@
+// EXPECT_ERR: E0207
+struct Node {
+    val: i32,
+    next: Node,
+}
+fn main() -> i32 { 0 }

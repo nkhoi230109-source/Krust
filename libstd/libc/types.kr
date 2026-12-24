@@ -1,0 +1,69 @@
+// Standard C & POSIX primitive type aliases (Linux x86_64 glibc LP64)
+
+type c_char = i8;
+type c_schar = i8;
+type c_uchar = u8;
+type c_short = i16;
+type c_ushort = u16;
+type c_int = i32;
+type c_uint = u32;
+type c_long = i64;
+type c_ulong = u64;
+type c_longlong = i64;
+type c_ulonglong = u64;
+type c_float = f32;
+type c_double = f64;
+
+type size_t = usize;
+type ssize_t = isize;
+type ptrdiff_t = isize;
+type intptr_t = isize;
+type uintptr_t = usize;
+type intmax_t = i64;
+type uintmax_t = u64;
+
+type off_t = i64;
+type off64_t = i64;
+type pid_t = i32;
+type uid_t = u32;
+type gid_t = u32;
+type id_t = u32;
+type mode_t = u32;
+type dev_t = u64;
+type ino_t = u64;
+type nlink_t = u64;
+type blksize_t = i64;
+type blkcnt_t = i64;
+type fsblkcnt_t = u64;
+type fsfilcnt_t = u64;
+
+type time_t = i64;
+type clock_t = i64;
+type clockid_t = i32;
+type timer_t = *void;
+type suseconds_t = i64;
+type useconds_t = u32;
+
+type socklen_t = u32;
+type sa_family_t = u16;
+type in_addr_t = u32;
+type in_port_t = u16;
+type nfds_t = u64;
+type rlim_t = u64;
+type key_t = i32;
+type sig_atomic_t = i32;
+
+type wchar_t = i32;
+type wint_t = u32;
+type mbstate_t = u64;
+
+type tcflag_t = u32;
+type cc_t = u8;
+type speed_t = u32;
+
+// Shared seek whence constants (used by both stdio fseek and POSIX lseek)
+const SEEK_SET: i32 = 0;
+const SEEK_CUR: i32 = 1;
+const SEEK_END: i32 = 2;
+const SEEK_DATA: i32 = 3;
+const SEEK_HOLE: i32 = 4;
