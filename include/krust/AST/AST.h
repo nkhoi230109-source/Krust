@@ -316,6 +316,7 @@ struct Expr {
     bool resolvedIsVariadicCall = false;
     uint32_t resolvedFixedParamCount = 0;
     bool resolvedHasImplicitConstConv = false;
+    uint64_t resolvedAccessAlign = 0; // non-zero when accessing a field/element (respects #[packed])
 };
 
 // ---------------------------------------------------------------------------

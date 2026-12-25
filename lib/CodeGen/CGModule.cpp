@@ -136,11 +136,13 @@ llvm::FunctionType *CGModule::createLLVMFunctionType(TypePtr retTy,
     llvm::Type *llvmRetOrig = toLLVMType(retTy);
     outRetInfo = abi_.classifyReturn(retTy, llvmRetOrig, ctx_, isCAbi);
 
+    SysVRegState regs;
     std::vector<llvm::Type *> llvmParams;
     llvm::Type *llvmRet = llvm::Type::getVoidTy(ctx_);
     if (outRetInfo.kind == ABIArgInfo::Kind::IndirectSRet) {
         llvmParams.push_back(llvm::PointerType::get(ctx_, 0));
         llvmRet = llvm::Type::getVoidTy(ctx_);
+        if (target_.isSysVX86_64() && regs.freeIntRegs > 0) regs.freeIntRegs -= 1;
     } else if (outRetInfo.kind == ABIArgInfo::Kind::Coerce) {
         llvmRet = outRetInfo.coerceType;
     } else if (outRetInfo.kind == ABIArgInfo::Kind::Direct) {
@@ -151,7 +153,7 @@ llvm::FunctionType *CGModule::createLLVMFunctionType(TypePtr retTy,
     outParamInfos.reserve(paramTys.size());
     for (TypePtr pty : paramTys) {
         llvm::Type *orig = toLLVMType(pty);
-        ABIArgInfo pi = abi_.classifyParam(pty, orig, ctx_, isCAbi);
+        ABIArgInfo pi = abi_.classifyParam(pty, orig, ctx_, isCAbi, isCAbi ? &regs : nullptr);
         outParamInfos.push_back(pi);
         if (pi.kind == ABIArgInfo::Kind::Ignore) continue;
         if (pi.kind == ABIArgInfo::Kind::IndirectByVal) {
@@ -357,7 +359,10 @@ void CGModule::declareFn(const FnDecl *fn) {
     if (fn->attrs.isInline) llvmFn->addFnAttr(llvm::Attribute::AlwaysInline);
     if (fn->attrs.isNoInline) llvmFn->addFnAttr(llvm::Attribute::NoInline);
 
-    // Attach sret / byval parameter attributes
+    // Attach sret / byval / zeroext / signext attributes
+    if (retInfo.ext == ABIArgInfo::ExtKind::ZExt) llvmFn->addRetAttr(llvm::Attribute::ZExt);
+    else if (retInfo.ext == ABIArgInfo::ExtKind::SExt) llvmFn->addRetAttr(llvm::Attribute::SExt);
+
     size_t llvmIdx = 0;
     if (retInfo.kind == ABIArgInfo::Kind::IndirectSRet) {
         auto *arg = llvmFn->getArg(llvmIdx++);
@@ -370,6 +375,10 @@ void CGModule::declareFn(const FnDecl *fn) {
         if (paramInfos[i].kind == ABIArgInfo::Kind::IndirectByVal) {
             arg->addAttr(llvm::Attribute::getWithByValType(ctx_, paramInfos[i].origType));
             arg->addAttr(llvm::Attribute::getWithAlignment(ctx_, llvm::Align(std::max<uint64_t>(1, paramInfos[i].align))));
+        } else if (paramInfos[i].ext == ABIArgInfo::ExtKind::ZExt) {
+            arg->addAttr(llvm::Attribute::ZExt);
+        } else if (paramInfos[i].ext == ABIArgInfo::ExtKind::SExt) {
+            arg->addAttr(llvm::Attribute::SExt);
         }
     }
 
@@ -436,15 +445,20 @@ llvm::Value *CGModule::uncoerceAggregateFromCArg(llvm::Value *raw, TypePtr ty,
                                                  const ABIArgInfo &info) {
     llvm::Type *origTy = toLLVMType(ty);
     uint64_t origAlign = std::max<uint64_t>(1, layout_.alignOf(ty));
-    uint64_t coerceAlign = std::max<uint64_t>(origAlign, 8);
+    uint64_t coerceAlign = std::max<uint64_t>(
+        origAlign, mod_.getDataLayout().getABITypeAlign(info.coerceType).value());
     if (info.kind == ABIArgInfo::Kind::Coerce) {
-        // Store into a coerceType-sized temp first so e.g. a 3-byte struct coerced to i32
-        // never overwrites past the end of its origType alloca.
+        // Store into a coerceType-sized temp and copy min(sizeof(T), storeSize(coerceType)) bytes
+        // into a zeroed origType slot so odd/padded structs never read or write out of bounds.
         auto *tmp = createEntryAlloca(curFn_, info.coerceType, coerceAlign, "arg.uncoerce.tmp");
         builder_.CreateAlignedStore(raw, tmp, llvm::Align(coerceAlign));
         auto *slot = createEntryAlloca(curFn_, origTy, origAlign, "arg.uncoerce");
+        builder_.CreateAlignedStore(llvm::Constant::getNullValue(origTy), slot, llvm::Align(origAlign));
         uint64_t sz = layout_.sizeOf(ty);
-        builder_.CreateMemCpy(slot, llvm::Align(origAlign), tmp, llvm::Align(origAlign), sz);
+        uint64_t coerceSz = mod_.getDataLayout().getTypeStoreSize(info.coerceType);
+        uint64_t copySz = std::min(sz, coerceSz);
+        uint64_t copyAlign = std::min(origAlign, coerceAlign);
+        builder_.CreateMemCpy(slot, llvm::Align(copyAlign), tmp, llvm::Align(copyAlign), copySz);
         return builder_.CreateAlignedLoad(origTy, slot, llvm::Align(origAlign));
     }
     return raw;
@@ -454,18 +468,22 @@ llvm::Value *CGModule::coerceAggregateForCArg(llvm::Value *val, TypePtr ty,
                                               const ABIArgInfo &info) {
     llvm::Type *origTy = toLLVMType(ty);
     uint64_t origAlign = std::max<uint64_t>(1, layout_.alignOf(ty));
-    uint64_t coerceAlign = std::max<uint64_t>(origAlign, 8);
     auto *slot = createEntryAlloca(curFn_, origTy, origAlign, "arg.coerce");
     builder_.CreateAlignedStore(val, slot, llvm::Align(origAlign));
     if (info.kind == ABIArgInfo::Kind::IndirectByVal) {
         return slot;
     }
-    // Zero-init a coerceType-sized temp and copy exact struct bytes so e.g. a 3-byte struct
-    // coerced to i32 never reads past the end of its origType alloca.
+    // Zero-init a coerceType-sized temp and copy min(sizeof(T), storeSize(coerceType)) bytes
+    // so odd/padded structs (e.g. 3-byte -> i32, alignas(16) { u64 } -> i64) never overflow.
+    uint64_t coerceAlign = std::max<uint64_t>(
+        origAlign, mod_.getDataLayout().getABITypeAlign(info.coerceType).value());
     auto *tmp = createEntryAlloca(curFn_, info.coerceType, coerceAlign, "arg.coerce.tmp");
     builder_.CreateAlignedStore(llvm::Constant::getNullValue(info.coerceType), tmp, llvm::Align(coerceAlign));
     uint64_t sz = layout_.sizeOf(ty);
-    builder_.CreateMemCpy(tmp, llvm::Align(origAlign), slot, llvm::Align(origAlign), sz);
+    uint64_t coerceSz = mod_.getDataLayout().getTypeStoreSize(info.coerceType);
+    uint64_t copySz = std::min(sz, coerceSz);
+    uint64_t copyAlign = std::min(origAlign, coerceAlign);
+    builder_.CreateMemCpy(tmp, llvm::Align(copyAlign), slot, llvm::Align(copyAlign), copySz);
     return builder_.CreateAlignedLoad(info.coerceType, tmp, llvm::Align(coerceAlign));
 }
 
@@ -488,28 +506,36 @@ void CGModule::emitBodyCommon(llvm::Function *llvmFn, TypePtr retTy, bool isCAbi
     llvm::Type *llvmRetOrig = toLLVMType(retTy);
     curRetInfo_ = abi_.classifyReturn(retTy, llvmRetOrig, ctx_, isCAbi);
 
+    SysVRegState regs;
     size_t argIdx = 0;
     if (curRetInfo_.kind == ABIArgInfo::Kind::IndirectSRet) {
         curSRetPtr_ = llvmFn->getArg(argIdx++);
         curSRetPtr_->setName("sret");
+        if (target_.isSysVX86_64() && regs.freeIntRegs > 0) regs.freeIntRegs -= 1;
     }
 
     auto bindParam = [&](const ParamDecl &p, const void *keyPtr) {
         llvm::Type *origTy = toLLVMType(p.resolvedType);
-        ABIArgInfo pi = abi_.classifyParam(p.resolvedType, origTy, ctx_, isCAbi);
+        ABIArgInfo pi = abi_.classifyParam(p.resolvedType, origTy, ctx_, isCAbi, isCAbi ? &regs : nullptr);
         if (pi.kind == ABIArgInfo::Kind::Ignore) return;
         llvm::Value *incoming = llvmFn->getArg(argIdx++);
         incoming->setName(p.name);
-        uint64_t align = layout_.alignOf(p.resolvedType);
-        auto *slot = createEntryAlloca(llvmFn, origTy, std::max<uint64_t>(align, 1), p.name + ".addr");
+        uint64_t align = std::max<uint64_t>(1, layout_.alignOf(p.resolvedType));
+        auto *slot = createEntryAlloca(llvmFn, origTy, align, p.name + ".addr");
         if (pi.kind == ABIArgInfo::Kind::IndirectByVal) {
             uint64_t sz = layout_.sizeOf(p.resolvedType);
             builder_.CreateMemCpy(slot, llvm::Align(align), incoming, llvm::Align(align), sz);
         } else if (pi.kind == ABIArgInfo::Kind::Coerce) {
-            auto *tmp = createEntryAlloca(llvmFn, pi.coerceType, std::max<uint64_t>(align, 8), p.name + ".coerce");
-            builder_.CreateAlignedStore(incoming, tmp, llvm::Align(std::max<uint64_t>(align, 8)));
+            uint64_t coerceAlign = std::max<uint64_t>(
+                align, mod_.getDataLayout().getABITypeAlign(pi.coerceType).value());
+            auto *tmp = createEntryAlloca(llvmFn, pi.coerceType, coerceAlign, p.name + ".coerce");
+            builder_.CreateAlignedStore(incoming, tmp, llvm::Align(coerceAlign));
+            builder_.CreateAlignedStore(llvm::Constant::getNullValue(origTy), slot, llvm::Align(align));
             uint64_t sz = layout_.sizeOf(p.resolvedType);
-            builder_.CreateMemCpy(slot, llvm::Align(align), tmp, llvm::Align(align), sz);
+            uint64_t coerceSz = mod_.getDataLayout().getTypeStoreSize(pi.coerceType);
+            uint64_t copySz = std::min(sz, coerceSz);
+            uint64_t copyAlign = std::min(align, coerceAlign);
+            builder_.CreateMemCpy(slot, llvm::Align(copyAlign), tmp, llvm::Align(copyAlign), copySz);
         } else {
             builder_.CreateAlignedStore(incoming, slot, llvm::Align(align));
         }
@@ -595,15 +621,16 @@ bool CGModule::emitTranslationUnit(const TranslationUnit &tu) {
 // Load / Store / GEP helpers
 // ---------------------------------------------------------------------------
 
-llvm::Value *CGModule::loadTyped(llvm::Value *ptr, TypePtr ty, const std::string &name) {
+llvm::Value *CGModule::loadTyped(llvm::Value *ptr, TypePtr ty, const std::string &name,
+                                uint64_t overrideAlign) {
     if (!ty || ty->isUnit() || ty->isVoid()) return nullptr;
-    uint64_t align = std::max<uint64_t>(1, layout_.alignOf(ty));
+    uint64_t align = overrideAlign > 0 ? overrideAlign : std::max<uint64_t>(1, layout_.alignOf(ty));
     return builder_.CreateAlignedLoad(toLLVMType(ty), ptr, llvm::Align(align), name);
 }
 
-void CGModule::storeTyped(llvm::Value *val, llvm::Value *ptr, TypePtr ty) {
+void CGModule::storeTyped(llvm::Value *val, llvm::Value *ptr, TypePtr ty, uint64_t overrideAlign) {
     if (!val || !ptr || !ty || ty->isUnit() || ty->isVoid()) return;
-    uint64_t align = std::max<uint64_t>(1, layout_.alignOf(ty));
+    uint64_t align = overrideAlign > 0 ? overrideAlign : std::max<uint64_t>(1, layout_.alignOf(ty));
     builder_.CreateAlignedStore(val, ptr, llvm::Align(align));
 }
 
@@ -943,12 +970,13 @@ llvm::Value *CGModule::emitAssign(const Expr *e) {
     llvm::Value *rhs = emitExpr(e->rhs);
     if (!ptr || !rhs || blockTerminated()) return nullptr;
 
+    uint64_t accessAlign = e->lhs->resolvedAccessAlign;
     if (e->op == TokenKind::Eq) {
-        storeTyped(rhs, ptr, e->lhs->resolvedType);
+        storeTyped(rhs, ptr, e->lhs->resolvedType, accessAlign);
         return nullptr;
     }
 
-    llvm::Value *cur = loadTyped(ptr, e->lhs->resolvedType);
+    llvm::Value *cur = loadTyped(ptr, e->lhs->resolvedType, "", accessAlign);
     bool isFloat = e->lhs->resolvedType->isFloat();
     bool isSigned = e->lhs->resolvedType->isSigned;
     llvm::Value *res = nullptr;
@@ -982,7 +1010,7 @@ llvm::Value *CGModule::emitAssign(const Expr *e) {
         default:
             return nullptr;
     }
-    storeTyped(res, ptr, e->lhs->resolvedType);
+    storeTyped(res, ptr, e->lhs->resolvedType, accessAlign);
     return nullptr;
 }
 
@@ -1114,6 +1142,13 @@ llvm::Value *CGModule::promoteVarArg(llvm::Value *val, TypePtr ty) {
         return ty->isSigned ? builder_.CreateSExt(val, builder_.getInt32Ty(), "va.sext")
                             : builder_.CreateZExt(val, builder_.getInt32Ty(), "va.zext");
     }
+    if (ty->isEnum() && ty->enumDecl && ty->enumDecl->resolvedUnderlyingType) {
+        TypePtr u = ty->enumDecl->resolvedUnderlyingType;
+        if (u->isInt() && u->bitWidth < 32) {
+            return u->isSigned ? builder_.CreateSExt(val, builder_.getInt32Ty(), "va.enum.sext")
+                               : builder_.CreateZExt(val, builder_.getInt32Ty(), "va.enum.zext");
+        }
+    }
     if (ty->isFloat() && ty->bitWidth == 32) {
         return builder_.CreateFPExt(val, builder_.getDoubleTy(), "va.fpext");
     }
@@ -1161,6 +1196,13 @@ llvm::Value *CGModule::emitCallCommon(llvm::Value *calleePtr, const std::vector<
         } else if (pi.kind == ABIArgInfo::Kind::Coerce) {
             callArgs.push_back(coerceAggregateForCArg(val, ty, pi));
         } else {
+            if (pi.ext == ABIArgInfo::ExtKind::ZExt) {
+                paramAttrs.push_back({static_cast<unsigned>(callArgs.size()),
+                                      llvm::Attribute::get(ctx_, llvm::Attribute::ZExt)});
+            } else if (pi.ext == ABIArgInfo::ExtKind::SExt) {
+                paramAttrs.push_back({static_cast<unsigned>(callArgs.size()),
+                                      llvm::Attribute::get(ctx_, llvm::Attribute::SExt)});
+            }
             callArgs.push_back(val);
         }
     };
@@ -1177,6 +1219,8 @@ llvm::Value *CGModule::emitCallCommon(llvm::Value *calleePtr, const std::vector<
 
     auto *call = builder_.CreateCall(llvmFnTy, calleePtr, callArgs);
     if (isCAbi) call->setCallingConv(llvm::CallingConv::C);
+    if (retInfo.ext == ABIArgInfo::ExtKind::ZExt) call->addRetAttr(llvm::Attribute::ZExt);
+    else if (retInfo.ext == ABIArgInfo::ExtKind::SExt) call->addRetAttr(llvm::Attribute::SExt);
     for (const auto &[idx, attr] : paramAttrs) {
         call->addParamAttr(idx, attr);
     }
@@ -1206,7 +1250,7 @@ llvm::Value *CGModule::emitCall(const Expr *e) {
 llvm::Value *CGModule::emitMember(const Expr *e) {
     llvm::Value *ptr = emitLValue(e);
     if (!ptr) return nullptr;
-    return loadTyped(ptr, e->resolvedType, e->memberName);
+    return loadTyped(ptr, e->resolvedType, e->memberName, e->resolvedAccessAlign);
 }
 
 llvm::Value *CGModule::emitMethodCall(const Expr *e) {
@@ -1236,22 +1280,28 @@ llvm::Value *CGModule::emitMethodCall(const Expr *e) {
 llvm::Value *CGModule::emitIndex(const Expr *e) {
     llvm::Value *ptr = emitLValue(e);
     if (!ptr) return nullptr;
-    return loadTyped(ptr, e->resolvedType, "elem");
+    return loadTyped(ptr, e->resolvedType, "elem", e->resolvedAccessAlign);
 }
 
 llvm::Value *CGModule::emitStructInit(const Expr *e) {
     TypePtr aggTy = e->resolvedAggregateType;
     llvm::Type *llvmAgg = toLLVMType(aggTy);
-    auto *slot = createEntryAlloca(curFn_, llvmAgg, std::max<uint64_t>(1, layout_.alignOf(aggTy)), "struct.init");
+    auto layOpt = layout_.computeRecordLayout(aggTy);
+    uint64_t aggAlign = std::max<uint64_t>(1, layout_.alignOf(aggTy));
+    auto *slot = createEntryAlloca(curFn_, llvmAgg, aggAlign, "struct.init");
     // Zero-initialize so padding bytes and inactive union bytes are deterministic
-    storeTyped(llvm::Constant::getNullValue(llvmAgg), slot, aggTy);
+    storeTyped(llvm::Constant::getNullValue(llvmAgg), slot, aggTy, aggAlign);
     for (const auto &fi : e->fieldInits) {
         llvm::Value *val = emitExpr(fi.value);
         if (blockTerminated()) return nullptr;
         llvm::Value *fptr = fieldGEP(slot, aggTy, fi.resolvedFieldIdx);
-        storeTyped(val, fptr, fi.value->resolvedType);
+        uint64_t falign = 0;
+        if (layOpt && fi.resolvedFieldIdx < layOpt->fieldAligns.size()) {
+            falign = std::max<uint64_t>(1, layOpt->fieldAligns[fi.resolvedFieldIdx]);
+        }
+        storeTyped(val, fptr, fi.value->resolvedType, falign);
     }
-    return loadTyped(slot, aggTy);
+    return loadTyped(slot, aggTy, "", aggAlign);
 }
 
 llvm::Value *CGModule::emitArrayInit(const Expr *e) {

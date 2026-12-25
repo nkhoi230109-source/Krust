@@ -14,6 +14,11 @@ bool isPromotedVarArgType(TypePtr t) {
     if (!t) return false;
     if (t->isBool()) return true;
     if (t->isInt() && t->bitWidth < 32) return true;
+    if (t->isEnum() && t->enumDecl && t->enumDecl->resolvedUnderlyingType &&
+        t->enumDecl->resolvedUnderlyingType->isInt() &&
+        t->enumDecl->resolvedUnderlyingType->bitWidth < 32) {
+        return true;
+    }
     if (t->isFloat() && t->bitWidth == 32) return true;
     return false;
 }
@@ -1835,6 +1840,7 @@ TypePtr Sema::checkExpr(Expr *e, TypePtr expectedType) {
             result = checkExpr(e->lhs, expectedType);
             e->isLValue = e->lhs->isLValue;
             e->isConstLValue = e->lhs->isConstLValue;
+            e->resolvedAccessAlign = e->lhs->resolvedAccessAlign;
             break;
         case ExprKind::Path: result = checkPathExpr(e, expectedType); break;
         case ExprKind::Unary: result = checkUnaryExpr(e, expectedType); break;
@@ -2575,6 +2581,13 @@ TypePtr Sema::checkMemberExpr(Expr *e) {
     e->resolvedAggregateType = aggTy;
     e->isLValue = e->isArrow || e->lhs->isLValue;
     e->isConstLValue = isConst;
+    if (auto lay = layout_.computeRecordLayout(aggTy, e->range); lay && fidx < lay->fieldAligns.size()) {
+        uint64_t falign = lay->fieldAligns[fidx];
+        if (!e->isArrow && e->lhs->resolvedAccessAlign > 0) {
+            falign = std::min(falign, e->lhs->resolvedAccessAlign);
+        }
+        e->resolvedAccessAlign = std::max<uint64_t>(1, falign);
+    }
     return fty;
 }
 
@@ -2735,6 +2748,9 @@ TypePtr Sema::checkIndexExpr(Expr *e) {
     if (baseTy->isArray()) {
         e->isLValue = e->lhs->isLValue;
         e->isConstLValue = e->lhs->isConstLValue;
+        if (e->lhs->resolvedAccessAlign > 0) {
+            e->resolvedAccessAlign = std::min(e->lhs->resolvedAccessAlign, layout_.alignOf(baseTy->elemType, e->range));
+        }
         return baseTy->elemType;
     }
     if (baseTy->isPtr()) {

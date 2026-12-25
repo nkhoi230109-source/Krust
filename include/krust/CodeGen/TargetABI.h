@@ -21,12 +21,24 @@ struct ABIArgInfo {
         Ignore,       // unit / zero-sized
     };
 
+    enum class ExtKind {
+        None,
+        ZExt,
+        SExt,
+    };
+
     Kind kind = Kind::Direct;
+    ExtKind ext = ExtKind::None;
     llvm::Type *coerceType = nullptr;
     llvm::Type *origType = nullptr;
     uint64_t align = 1;
 
     bool isIndirect() const { return kind == Kind::IndirectByVal || kind == Kind::IndirectSRet; }
+};
+
+struct SysVRegState {
+    uint32_t freeIntRegs = 6;
+    uint32_t freeSSERegs = 8;
 };
 
 class TargetABI {
@@ -39,7 +51,7 @@ public:
 
     // Classify C ABI parameter and return types
     ABIArgInfo classifyParam(TypePtr ty, llvm::Type *llvmTy, llvm::LLVMContext &ctx,
-                             bool isCAbi) const;
+                             bool isCAbi, SysVRegState *regs = nullptr) const;
     ABIArgInfo classifyReturn(TypePtr ty, llvm::Type *llvmTy, llvm::LLVMContext &ctx,
                               bool isCAbi) const;
 
@@ -60,9 +72,12 @@ private:
     };
 
     static SysVClass mergeClass(SysVClass a, SysVClass b);
+    static ABIArgInfo::ExtKind narrowExtKind(TypePtr ty);
+    bool hasUnalignedField(TypePtr ty, uint64_t baseOffset = 0) const;
     void classifySysVRecursive(TypePtr ty, uint64_t baseOffset,
                                SysVClass &lo, SysVClass &hi) const;
     llvm::Type *eightbyteLLVMType(SysVClass cls, uint64_t byteSize, llvm::LLVMContext &ctx) const;
+    llvm::Type *win64CoerceIntType(uint64_t byteSize, llvm::LLVMContext &ctx) const;
 
     const TargetInfo &target_;
     LayoutCalculator &layout_;

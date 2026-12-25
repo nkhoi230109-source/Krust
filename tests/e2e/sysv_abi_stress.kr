@@ -1,0 +1,162 @@
+// C_HELPER: c_helpers/sysv_abi_stress.c
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: ok
+
+#[link("c")]
+extern "C" {
+    fn puts(s: const *u8) -> i32;
+    fn printf(fmt: const *u8, ...) -> i32;
+    fn abi_check_p9(x: Packed9, sentinel: i64) -> i64;
+    fn abi_check_p12(x: Packed12, sentinel: i64) -> i64;
+    fn abi_check_p5(x: Packed5, sentinel: i64) -> i64;
+    fn abi_check_owp(x: OuterWithPacked, sentinel: i64) -> i64;
+    fn abi_check_aligned_packed(x: AlignedEvenIfPacked, sentinel: i64) -> i64;
+    fn abi_ret_p9(x: Packed9) -> Packed9;
+    fn abi_check_a16(x: Aligned16Pad, sentinel: i64) -> i64;
+    fn abi_check_a16f(x: Aligned16F64Pad, sentinel: f64) -> i64;
+    fn abi_ret_a16(x: Aligned16Pad) -> Aligned16Pad;
+    fn abi_check_empty(e: Empty, a: i64, b: i64) -> i64;
+    fn abi_partial_gp(a: i64, b: i64, c: i64, d: i64, e: i64, s: TailPad16) -> i64;
+    fn abi_sret_partial_gp(a: i64, b: i64, c: i64, d: i64, s: TailPad16) -> Big24;
+    fn abi_dvec2_after_7(d0: f64, d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, v: DVec2) -> f64;
+    fn abi_mix16_after_8_sse(d0: f64, d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, d7: f64, m: Mix16) -> Mix16;
+    fn abi_vararg_enum(n: i32, ...) -> i32;
+    fn abi_vararg_u8_enum(n: i32, ...) -> i32;
+    fn abi_call_kr_reverse() -> i64;
+}
+
+#[repr(C, packed)] struct Packed9 { a: u8, b: u64 }
+#[repr(C, packed)] struct Packed12 { a: u32, b: f64 }
+#[repr(C, packed)] struct Packed5 { a: u8, b: u32 }
+#[repr(C)] struct OuterWithPacked { a: u8, p: Packed5 }
+#[repr(C, packed)] struct AlignedEvenIfPacked { a: u32, b: u32 }
+#[repr(C, align(16))] struct Aligned16Pad { a: u64 }
+#[repr(C, align(16))] struct Aligned16F64Pad { a: f64 }
+#[repr(C)] struct TailPad16 { a: u64, b: u8 }
+#[repr(C)] struct Mix16 { a: i64, b: f64 }
+#[repr(C)] struct DVec2 { a: f64, b: f64 }
+#[repr(C)] struct Vec3 { a: f32, b: f32, c: f32 }
+#[repr(C)] struct Big24 { a: u8, b: u64, c: u8 }
+#[repr(C)] struct Empty {}
+
+enum SmallI8: i8 { Neg = -5i8 }
+enum SmallU8: u8 { High = 250u8 }
+
+#[export_name = "kr_partial_gp"]
+extern "C" fn kr_partial_gp(a: i64, b: i64, c: i64, d: i64, e: i64, s: TailPad16) -> i64 {
+    a + b + c + d + e + (s.a as i64) + (s.b as i64)
+}
+
+#[export_name = "kr_ret_p9"]
+extern "C" fn kr_ret_p9(x: Packed9) -> Packed9 {
+    Packed9 { a: x.a + 1u8, b: x.b + 10u64 }
+}
+
+#[export_name = "kr_check_a16"]
+extern "C" fn kr_check_a16(x: Aligned16Pad, sentinel: i64) -> i64 {
+    (x.a as i64) + sentinel
+}
+
+#[export_name = "kr_va_dvec2"]
+extern "C" fn kr_va_dvec2(n: i32, ...) -> f64 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let acc: f64 = 0.0;
+    let i = 0;
+    while i < n {
+        let v = va_arg::<DVec2>(&ap);
+        acc += v.a + v.b;
+        i += 1;
+    }
+    va_end(&ap);
+    acc
+}
+
+#[export_name = "kr_va_vec3"]
+extern "C" fn kr_va_vec3(n: i32, ...) -> i64 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let v = va_arg::<Vec3>(&ap);
+    va_end(&ap);
+    (v.a + v.b + v.c) as i64
+}
+
+#[export_name = "kr_va_p9"]
+extern "C" fn kr_va_p9(n: i32, ...) -> i64 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let p = va_arg::<Packed9>(&ap);
+    va_end(&ap);
+    (p.a as i64) + (p.b as i64)
+}
+
+#[export_name = "kr_va_a16"]
+extern "C" fn kr_va_a16(n: i32, ...) -> i64 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let a = va_arg::<Aligned16Pad>(&ap);
+    va_end(&ap);
+    a.a as i64
+}
+
+#[export_name = "kr_va_dvec2_ovf"]
+extern "C" fn kr_va_dvec2_ovf(d0: f64, d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, n: i32, ...) -> i64 {
+    let ap: va_list;
+    va_start(&ap, n);
+    let v = va_arg::<DVec2>(&ap);
+    va_end(&ap);
+    (v.a + v.b) as i64
+}
+
+#[export_name = "kr_ret_neg_i8"]
+extern "C" fn kr_ret_neg_i8() -> i8 { -5i8 }
+
+#[export_name = "kr_take_narrow"]
+extern "C" fn kr_take_narrow(b: bool, s8: i8, u8v: u8, s16: i16, u16v: u16) -> i64 {
+    (if b { 1i64 } else { 0i64 }) + (s8 as i64) + (u8v as i64) + (s16 as i64) + (u16v as i64)
+}
+
+fn fail(msg: const *u8) -> i32 {
+    printf(c"FAIL: %s\n", msg);
+    1
+}
+
+fn main() -> i32 {
+    if abi_check_p9(Packed9 { a: 1u8, b: 3u64 }, 1000i64) != 1004i64 { return fail(c"p9"); }
+    if abi_check_p12(Packed12 { a: 2u32, b: 4.0 }, 1000i64) != 1006i64 { return fail(c"p12"); }
+    if abi_check_p5(Packed5 { a: 3u8, b: 4u32 }, 1000i64) != 1007i64 { return fail(c"p5"); }
+    if abi_check_owp(OuterWithPacked { a: 1u8, p: Packed5 { a: 3u8, b: 5u32 } }, 1000i64) != 1009i64 { return fail(c"owp"); }
+    if abi_check_aligned_packed(AlignedEvenIfPacked { a: 11u32, b: 22u32 }, 1000i64) != 1033i64 { return fail(c"aligned_packed"); }
+
+    let rp9 = abi_ret_p9(Packed9 { a: 2u8, b: 3u64 });
+    if rp9.a != 3u8 || rp9.b != 13u64 { return fail(c"ret_p9"); }
+
+    if abi_check_a16(Aligned16Pad { a: 5u64 }, 1000i64) != 1005i64 { return fail(c"a16"); }
+    if abi_check_a16f(Aligned16F64Pad { a: 6.0 }, 1000.0) != 1006i64 { return fail(c"a16f"); }
+    let ra16 = abi_ret_a16(Aligned16Pad { a: 5u64 });
+    if ra16.a != 25u64 { return fail(c"ret_a16"); }
+
+    if abi_check_empty(Empty {}, 4i64, 2i64) != 42i64 { return fail(c"empty"); }
+    if abi_partial_gp(1i64, 2i64, 3i64, 4i64, 5i64, TailPad16 { a: 80u64, b: 20u8 }) != 115i64 { return fail(c"partial_gp"); }
+
+    let sp = abi_sret_partial_gp(1i64, 2i64, 3i64, 4i64, TailPad16 { a: 50u64, b: 6u8 });
+    if sp.a != 10u8 || sp.b != 56u64 || sp.c != 9u8 { return fail(c"sret_partial_gp"); }
+
+    let dv = abi_dvec2_after_7(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, DVec2 { a: 100.0, b: 200.0 });
+    if dv != 328.0 { return fail(c"dvec2_after_7"); }
+
+    let mx = abi_mix16_after_8_sse(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Mix16 { a: 77i64, b: 8.5 });
+    if mx.a != 77i64 || mx.b != 8.5 { return fail(c"mix16_after_8_sse"); }
+
+    if abi_vararg_enum(1, SmallI8::Neg) != -5 { return fail(c"vararg_i8_enum"); }
+    if abi_vararg_u8_enum(1, SmallU8::High) != 250 { return fail(c"vararg_u8_enum"); }
+
+    let rev = abi_call_kr_reverse();
+    if rev != 0i64 {
+        printf(c"FAIL: reverse rc=%lld\n", rev);
+        return 1;
+    }
+
+    puts(c"ok");
+    0
+}

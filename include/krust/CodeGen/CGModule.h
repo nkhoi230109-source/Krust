@@ -94,8 +94,9 @@ private:
     llvm::Value *coerceAggregateForCArg(llvm::Value *val, TypePtr ty, const ABIArgInfo &info);
     llvm::Value *uncoerceAggregateFromCArg(llvm::Value *raw, TypePtr ty, const ABIArgInfo &info);
     llvm::Value *promoteVarArg(llvm::Value *val, TypePtr ty);
-    llvm::Value *loadTyped(llvm::Value *ptr, TypePtr ty, const std::string &name = "");
-    void storeTyped(llvm::Value *val, llvm::Value *ptr, TypePtr ty);
+    llvm::Value *loadTyped(llvm::Value *ptr, TypePtr ty, const std::string &name = "",
+                           uint64_t overrideAlign = 0);
+    void storeTyped(llvm::Value *val, llvm::Value *ptr, TypePtr ty, uint64_t overrideAlign = 0);
     llvm::Value *fieldGEP(llvm::Value *basePtr, TypePtr aggTy, uint32_t fieldIdx);
 
     bool blockTerminated() const {
