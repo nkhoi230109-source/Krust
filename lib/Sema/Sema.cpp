@@ -1526,6 +1526,22 @@ void Sema::resolveFnAndImplHeaders(TranslationUnit *tu)
     }
 }
 
+bool Sema::checkConstFits(const ConstDecl *cd, const ConstValue &val)
+{
+    TypePtr ty = cd->resolvedType;
+    if (!ty || !ty->isInt() || val.kind != ConstValue::Kind::Int || ty->bitWidth >= 128)
+        return true;
+    KrustI128 one = 1;
+    KrustI128 v = val.asSigned();
+    KrustI128 low = ty->isSigned ? -(one << (ty->bitWidth - 1)) : 0;
+    KrustI128 high = ty->isSigned ? (one << (ty->bitWidth - 1)) - 1 : (one << ty->bitWidth) - 1;
+    if (v >= low && v <= high)
+        return true;
+    diags_.error(DiagID::InvalidConstExpr, cd->valueExpr->range,
+                 "value of constant '" + cd->name + "' is out of range for '" + ty->toString() + "'");
+    return false;
+}
+
 bool Sema::evalConstDecl(ConstDecl *cd, ConstEvaluator &ev)
 {
     if (!cd)
@@ -1540,7 +1556,7 @@ bool Sema::evalConstDecl(ConstDecl *cd, ConstEvaluator &ev)
     evaluatingConsts_.insert(cd);
     auto val = ev.eval(cd->valueExpr, cd->resolvedType);
     evaluatingConsts_.erase(cd);
-    if (!val)
+    if (!val || !checkConstFits(cd, *val))
         return false;
     cd->evaluated = true;
     cd->resolvedIntVal = val->intBits;
@@ -1576,7 +1592,10 @@ bool Sema::evalEnumDecl(EnumDecl *ed, ConstEvaluator &ev)
             if (cv)
             {
                 bool wasNeg = (v.valueExpr->kind == ExprKind::Unary && v.valueExpr->op == TokenKind::Minus);
-                if (!ev.fitsInIntType(cv->asSigned(), ed->resolvedUnderlyingType, wasNeg, cv->intBits))
+                // A negated value never fits an unsigned discriminant type.
+                bool negatedUnsigned = wasNeg && !ed->resolvedUnderlyingType->isSigned && cv->intBits != 0;
+                if (negatedUnsigned ||
+                    !ev.fitsInIntType(cv->asSigned(), ed->resolvedUnderlyingType, wasNeg, cv->intBits))
                 {
                     diags_.error(DiagID::EnumValueOverflow, v.range,
                                  "enum variant '" + v.name + "' value does not fit in '" +
@@ -2232,7 +2251,7 @@ void Sema::checkStmt(Stmt *s)
         checkNoVoidValue(cd->resolvedType, cd->type->range, "a const type");
         ConstEvaluator ev(tc, layout_, diags_, scopes_, [this](TypeExpr *te) { return resolveTypeExpr(te); });
         auto val = ev.eval(cd->valueExpr, cd->resolvedType);
-        if (val)
+        if (val && checkConstFits(cd, *val))
         {
             cd->evaluated = true;
             cd->resolvedIntVal = val->intBits;

@@ -84,6 +84,7 @@ private:
     void resolveStaticAndConstHeaders(TranslationUnit *tu);
     void resolveFnAndImplHeaders(TranslationUnit *tu);
     void computeLayoutsAndConsts(TranslationUnit *tu);
+    bool checkConstFits(const ConstDecl *cd, const ConstValue &val);
     bool evalConstDecl(ConstDecl *cd, ConstEvaluator &ev);
     bool evalEnumDecl(EnumDecl *ed, ConstEvaluator &ev);
     void validateMainFn(const FnDecl *fn);

@@ -20,6 +20,8 @@ struct ConstValue {
     double floatVal = 0.0;
     bool boolVal = false;
     TypePtr type = nullptr;
+    // An unsuffixed literal (or arithmetic on only such literals) adapts to the other operand's type.
+    bool untyped = false;
 
     KrustI128 asSigned() const { return static_cast<KrustI128>(intBits); }
 };

@@ -6,6 +6,35 @@
 namespace krust
 {
 
+namespace
+{
+
+// Truncate to `width` bits, then sign- or zero-extend back to the 128-bit carrier.
+KrustU128 normalizeInt(KrustU128 bits, uint16_t width, bool isSigned)
+{
+    if (width == 0 || width >= 128)
+        return bits;
+    KrustU128 mask = (static_cast<KrustU128>(1) << width) - 1;
+    bits &= mask;
+    if (isSigned && (bits & (static_cast<KrustU128>(1) << (width - 1))))
+        bits |= ~mask;
+    return bits;
+}
+
+// Can an adaptable (untyped) value be used at the given type? Negative values may wrap into unsigned types.
+bool untypedFits(const ConstValue &v, uint16_t width, bool isSigned)
+{
+    if (width >= 128)
+        return true;
+    KrustI128 s = v.asSigned();
+    KrustI128 one = 1;
+    KrustI128 low = -(one << (width - 1));
+    KrustI128 high = isSigned ? (one << (width - 1)) - 1 : (one << width) - 1;
+    return s >= low && s <= high;
+}
+
+} // namespace
+
 ConstEvaluator::ConstEvaluator(TypeContext &types, LayoutCalculator &layout, DiagnosticsEngine &diags,
                                ScopeStack &scopes, TypeResolverFn resolveType, ConstEnsureFn ensureConst,
                                EnumEnsureFn ensureEnum)
@@ -68,6 +97,19 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
         }
         if (!ty || !ty->isInt())
             ty = types_.i64Ty();
+        v.untyped = e->numSuffix.empty();
+        if (!v.untyped && ty->bitWidth < 128)
+        {
+            // Signed types allow max + 1 so that the minimum can be written as a negated literal.
+            KrustU128 one = 1;
+            KrustU128 limit = ty->isSigned ? (one << (ty->bitWidth - 1)) : (one << ty->bitWidth) - 1;
+            if (e->intVal > limit)
+            {
+                diags_.error(DiagID::InvalidConstExpr, e->range,
+                             "integer literal is out of range for '" + ty->toString() + "'");
+                return std::nullopt;
+            }
+        }
         v.isSigned = ty->isSigned;
         v.bitWidth = ty->bitWidth;
         v.type = ty;
@@ -255,7 +297,29 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
             }
             if (sub->kind == ConstValue::Kind::Int)
             {
-                sub->intBits = static_cast<KrustU128>(-static_cast<KrustI128>(sub->intBits));
+                if (!sub->isSigned && (!sub->untyped || (expectedType && expectedType->isInt())))
+                {
+                    // Negating an unsigned value wraps, as in C.
+                    sub->intBits = normalizeInt(~sub->intBits + 1, sub->bitWidth, false);
+                    return sub;
+                }
+                const Expr *inner = e->lhs;
+                while (inner && inner->kind == ExprKind::Paren)
+                    inner = inner->lhs;
+                if (!sub->untyped && inner && inner->kind != ExprKind::IntLit && sub->bitWidth > 0)
+                {
+                    KrustU128 minBits = normalizeInt(static_cast<KrustU128>(1) << (sub->bitWidth - 1),
+                                                     sub->bitWidth, true);
+                    if (sub->intBits == minBits)
+                    {
+                        diags_.error(DiagID::InvalidConstExpr, e->range,
+                                     "signed integer overflow in constant expression");
+                        return std::nullopt;
+                    }
+                }
+                sub->intBits = ~sub->intBits + 1;
+                if (!sub->untyped)
+                    sub->intBits = normalizeInt(sub->intBits, sub->bitWidth, true);
                 sub->isSigned = true;
                 return sub;
             }
@@ -270,9 +334,7 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
             }
             if (sub->kind == ConstValue::Kind::Int)
             {
-                KrustU128 mask = (sub->bitWidth >= 128) ? ~static_cast<KrustU128>(0)
-                                                        : ((static_cast<KrustU128>(1) << sub->bitWidth) - 1);
-                sub->intBits = (~sub->intBits) & mask;
+                sub->intBits = normalizeInt(~sub->intBits, sub->bitWidth, sub->isSigned);
                 return sub;
             }
         }
@@ -288,6 +350,7 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
             return std::nullopt;
         ConstValue out = *sub;
         out.type = target;
+        out.untyped = false;
         if (target->isInt())
         {
             if (sub->kind == ConstValue::Kind::Float)
@@ -380,17 +443,43 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
         }
         if (lhs->kind == ConstValue::Kind::Int && rhs->kind == ConstValue::Kind::Int)
         {
-            bool isSigned = lhs->isSigned || rhs->isSigned;
-            KrustU128 lu = lhs->intBits;
-            KrustU128 ru = rhs->intBits;
-            KrustI128 ls = lhs->asSigned();
-            KrustI128 rs = rhs->asSigned();
+            const bool isShift = e->op == TokenKind::Shl || e->op == TokenKind::Shr;
+
+            // The operation is carried out in the type of the typed operand; if both sides are plain
+            // literals, in the expected type (or i64).
+            ConstValue shape = *lhs;
+            if (lhs->untyped && !isShift && !rhs->untyped)
+            {
+                shape = *rhs;
+            }
+            else if (lhs->untyped && expectedType && expectedType->isInt())
+            {
+                shape.type = expectedType;
+                shape.bitWidth = expectedType->bitWidth;
+                shape.isSigned = expectedType->isSigned;
+            }
+            const uint16_t width = shape.bitWidth;
+            const bool isSigned = shape.isSigned;
+
+            if ((lhs->untyped && !untypedFits(*lhs, width, isSigned)) ||
+                (!isShift && rhs->untyped && !untypedFits(*rhs, width, isSigned)))
+            {
+                diags_.error(DiagID::InvalidConstExpr, e->range,
+                             "integer literal is out of range for the type of this constant expression");
+                return std::nullopt;
+            }
+
+            const KrustU128 lu = normalizeInt(lhs->intBits, width, isSigned);
+            const KrustU128 ru = isShift ? rhs->intBits : normalizeInt(rhs->intBits, width, isSigned);
+            const KrustI128 ls = static_cast<KrustI128>(lu);
+            const KrustI128 rs = static_cast<KrustI128>(ru);
 
             ConstValue out;
             out.kind = ConstValue::Kind::Int;
-            out.type = expectedType && expectedType->isInt() ? expectedType : lhs->type;
+            out.type = shape.type;
             out.isSigned = isSigned;
-            out.bitWidth = out.type ? out.type->bitWidth : 64;
+            out.bitWidth = width;
+            out.untyped = lhs->untyped && rhs->untyped;
 
             auto boolRes = [&](bool b) {
                 ConstValue r;
@@ -400,58 +489,79 @@ std::optional<ConstValue> ConstEvaluator::eval(const Expr *e, TypePtr expectedTy
                 r.type = types_.boolTy();
                 return r;
             };
+            auto overflow = [&]() -> std::optional<ConstValue> {
+                diags_.error(DiagID::InvalidConstExpr, e->range,
+                             std::string(isSigned ? "signed" : "unsigned") +
+                                 " integer overflow in constant expression");
+                return std::nullopt;
+            };
+            auto checked = [&](KrustU128 bits, bool wrapped) -> std::optional<ConstValue> {
+                if (wrapped || normalizeInt(bits, width, isSigned) != bits)
+                    return overflow();
+                out.intBits = bits;
+                return out;
+            };
+            auto arithmetic = [&](TokenKind op) -> std::optional<ConstValue> {
+                if (isSigned)
+                {
+                    KrustI128 r = 0;
+                    bool wrapped = op == TokenKind::Plus    ? __builtin_add_overflow(ls, rs, &r)
+                                   : op == TokenKind::Minus ? __builtin_sub_overflow(ls, rs, &r)
+                                                            : __builtin_mul_overflow(ls, rs, &r);
+                    return checked(static_cast<KrustU128>(r), wrapped);
+                }
+                KrustU128 r = 0;
+                bool wrapped = op == TokenKind::Plus    ? __builtin_add_overflow(lu, ru, &r)
+                               : op == TokenKind::Minus ? __builtin_sub_overflow(lu, ru, &r)
+                                                        : __builtin_mul_overflow(lu, ru, &r);
+                return checked(r, wrapped);
+            };
+            const KrustU128 minBits =
+                width > 0 ? normalizeInt(static_cast<KrustU128>(1) << (width - 1), width, true) : 0;
 
             switch (e->op)
             {
             case TokenKind::Plus:
-                out.intBits = lu + ru;
-                return out;
             case TokenKind::Minus:
-                out.intBits = lu - ru;
-                return out;
             case TokenKind::Star:
-                out.intBits = lu * ru;
-                return out;
+                return arithmetic(e->op);
             case TokenKind::Slash:
-                if (ru == 0)
-                {
-                    diags_.error(DiagID::ConstDivisionByZero, e->range, "division by zero in constant expression");
-                    return std::nullopt;
-                }
-                if (isSigned && ls == static_cast<KrustI128>(static_cast<KrustU128>(1) << 127) && rs == -1)
-                {
-                    diags_.error(DiagID::InvalidConstExpr, e->range, "signed integer overflow in constant expression");
-                    return std::nullopt;
-                }
-                out.intBits = isSigned ? static_cast<KrustU128>(ls / rs) : (lu / ru);
-                return out;
             case TokenKind::Percent:
                 if (ru == 0)
                 {
-                    diags_.error(DiagID::ConstDivisionByZero, e->range, "modulo by zero in constant expression");
+                    diags_.error(DiagID::ConstDivisionByZero, e->range,
+                                 e->op == TokenKind::Slash ? "division by zero in constant expression"
+                                                           : "modulo by zero in constant expression");
                     return std::nullopt;
                 }
-                if (isSigned && ls == static_cast<KrustI128>(static_cast<KrustU128>(1) << 127) && rs == -1)
-                {
-                    diags_.error(DiagID::InvalidConstExpr, e->range, "signed integer overflow in constant expression");
-                    return std::nullopt;
-                }
-                out.intBits = isSigned ? static_cast<KrustU128>(ls % rs) : (lu % ru);
+                if (isSigned && lu == minBits && rs == -1)
+                    return overflow();
+                if (e->op == TokenKind::Slash)
+                    out.intBits = isSigned ? static_cast<KrustU128>(ls / rs) : (lu / ru);
+                else
+                    out.intBits = isSigned ? static_cast<KrustU128>(ls % rs) : (lu % ru);
                 return out;
             case TokenKind::Amp:
-                out.intBits = lu & ru;
+                out.intBits = normalizeInt(lu & ru, width, isSigned);
                 return out;
             case TokenKind::Pipe:
-                out.intBits = lu | ru;
+                out.intBits = normalizeInt(lu | ru, width, isSigned);
                 return out;
             case TokenKind::Caret:
-                out.intBits = lu ^ ru;
+                out.intBits = normalizeInt(lu ^ ru, width, isSigned);
                 return out;
             case TokenKind::Shl:
-                out.intBits = lu << (ru & 127);
-                return out;
             case TokenKind::Shr:
-                out.intBits = isSigned ? static_cast<KrustU128>(ls >> (ru & 127)) : (lu >> (ru & 127));
+                if ((rhs->isSigned && rhs->asSigned() < 0) || ru >= width)
+                {
+                    diags_.error(DiagID::InvalidConstExpr, e->range,
+                                 "shift amount is out of range in constant expression");
+                    return std::nullopt;
+                }
+                if (e->op == TokenKind::Shl)
+                    out.intBits = normalizeInt(lu << ru, width, isSigned);
+                else
+                    out.intBits = isSigned ? static_cast<KrustU128>(ls >> ru) : (lu >> ru);
                 return out;
             case TokenKind::EqEq:
                 return boolRes(lu == ru);
