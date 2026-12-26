@@ -44,7 +44,7 @@ private:
     llvm::FunctionType *createLLVMFunctionType(TypePtr retTy, const std::vector<TypePtr> &paramTys,
                                                bool isVariadic, bool isCAbi,
                                                std::vector<ABIArgInfo> &outParamInfos,
-                                               ABIArgInfo &outRetInfo);
+                                               ABIArgInfo &outRetInfo, SysVRegState *outRegs = nullptr);
 
     // Globals & Function declarations
     void emitAggregateTypes(const TranslationUnit &tu);

@@ -151,7 +151,8 @@ llvm::Type *CGModule::toLLVMType(TypePtr ty)
 
 llvm::FunctionType *CGModule::createLLVMFunctionType(TypePtr retTy, const std::vector<TypePtr> &paramTys,
                                                      bool isVariadic, bool isCAbi,
-                                                     std::vector<ABIArgInfo> &outParamInfos, ABIArgInfo &outRetInfo)
+                                                     std::vector<ABIArgInfo> &outParamInfos, ABIArgInfo &outRetInfo,
+                                                     SysVRegState *outRegs)
 {
     llvm::Type *llvmRetOrig = toLLVMType(retTy);
     outRetInfo = abi_.classifyReturn(retTy, llvmRetOrig, ctx_, isCAbi);
@@ -198,6 +199,8 @@ llvm::FunctionType *CGModule::createLLVMFunctionType(TypePtr retTy, const std::v
         }
     }
 
+    if (outRegs)
+        *outRegs = regs;
     return llvm::FunctionType::get(llvmRet, llvmParams, isVariadic);
 }
 
@@ -1489,8 +1492,10 @@ llvm::Value *CGModule::emitCallCommon(llvm::Value *calleePtr, const std::vector<
     bool isCAbi = (fnPtrTy->abi == AbiKind::C);
     std::vector<ABIArgInfo> paramInfos;
     ABIArgInfo retInfo;
+    // Registers left over after the fixed parameters; variadic arguments continue from here.
+    SysVRegState regs;
     auto *llvmFnTy = createLLVMFunctionType(fnPtrTy->returnType, fnPtrTy->paramTypes, fnPtrTy->isVariadic, isCAbi,
-                                            paramInfos, retInfo);
+                                            paramInfos, retInfo, &regs);
 
     std::vector<llvm::Value *> callArgs;
     std::vector<std::pair<unsigned, llvm::Attribute>> paramAttrs;
@@ -1509,12 +1514,18 @@ llvm::Value *CGModule::emitCallCommon(llvm::Value *calleePtr, const std::vector<
 
     size_t pIdx = 0;
     auto pushArg = [&](llvm::Value *val, TypePtr ty, bool isVarArg) {
+        ABIArgInfo varInfo;
         if (isVarArg)
         {
-            callArgs.push_back(promoteVarArg(val, ty));
-            return;
+            // Variadic arguments follow the same C ABI classification as named ones.
+            varInfo = abi_.classifyParam(ty, toLLVMType(ty), ctx_, isCAbi, isCAbi ? &regs : nullptr);
+            if (!isCAbi || !ty->isAggregate())
+            {
+                callArgs.push_back(promoteVarArg(val, ty));
+                return;
+            }
         }
-        const ABIArgInfo &pi = paramInfos[pIdx++];
+        const ABIArgInfo &pi = isVarArg ? varInfo : paramInfos[pIdx++];
         if (pi.kind == ABIArgInfo::Kind::Ignore)
             return;
         if (pi.kind == ABIArgInfo::Kind::IndirectByVal)
