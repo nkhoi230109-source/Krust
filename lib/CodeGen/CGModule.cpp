@@ -452,6 +452,16 @@ void CGModule::declareFn(const FnDecl *fn)
     if (fn->attrs.isNoInline)
         llvmFn->addFnAttr(llvm::Attribute::NoInline);
 
+    // Functions that can return more than once. Without this LLVM may optimize across the second return.
+    if (fn->isExtern)
+    {
+        static const std::unordered_set<std::string> returnsTwice = {"setjmp",      "_setjmp",    "sigsetjmp",
+                                                                     "__sigsetjmp", "savectx",    "vfork",
+                                                                     "getcontext"};
+        if (returnsTwice.count(fn->symbolName))
+            llvmFn->addFnAttr(llvm::Attribute::ReturnsTwice);
+    }
+
     // Attach sret / byval / zeroext / signext attributes
     if (retInfo.ext == ABIArgInfo::ExtKind::ZExt)
         llvmFn->addRetAttr(llvm::Attribute::ZExt);
