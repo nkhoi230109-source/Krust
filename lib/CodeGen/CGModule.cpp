@@ -149,11 +149,32 @@ llvm::Type *CGModule::toLLVMType(TypePtr ty)
     return llvm::Type::getVoidTy(ctx_);
 }
 
+// By-value aggregates are only lowered for x86_64 (System V and Win64). Elsewhere LLVM's default
+// lowering does not match the platform C ABI, so refuse instead of emitting wrong code.
+void CGModule::requireAggregateAbiSupport(TypePtr ty)
+{
+    if (!ty || !ty->isAggregate() || reportedUnsupportedAbi_)
+        return;
+    if (target_.triple().getArch() == llvm::Triple::x86_64)
+        return;
+    reportedUnsupportedAbi_ = true;
+    diags_.error(DiagID::UnsupportedTargetAbi, SourceRange{},
+                 "passing or returning '" + ty->toString() + "' by value through the C ABI is not supported for target '" +
+                     target_.tripleString() + "'; pass a pointer instead");
+}
+
 llvm::FunctionType *CGModule::createLLVMFunctionType(TypePtr retTy, const std::vector<TypePtr> &paramTys,
                                                      bool isVariadic, bool isCAbi,
                                                      std::vector<ABIArgInfo> &outParamInfos, ABIArgInfo &outRetInfo,
                                                      SysVRegState *outRegs)
 {
+    if (isCAbi)
+    {
+        requireAggregateAbiSupport(retTy);
+        for (TypePtr pty : paramTys)
+            requireAggregateAbiSupport(pty);
+    }
+
     llvm::Type *llvmRetOrig = toLLVMType(retTy);
     outRetInfo = abi_.classifyReturn(retTy, llvmRetOrig, ctx_, isCAbi);
 
@@ -1158,6 +1179,7 @@ llvm::Value *CGModule::emitExpr(const Expr *e)
     case ExprKind::VaArg: {
         llvm::Value *ap = emitExpr(e->lhs);
         TypePtr targetTy = e->resolvedAggregateType;
+        requireAggregateAbiSupport(targetTy);
         return abi_.emitVaArg(builder_, mod_, ap, targetTy, toLLVMType(targetTy));
     }
     }
@@ -1544,6 +1566,8 @@ llvm::Value *CGModule::emitCallCommon(llvm::Value *calleePtr, const std::vector<
         if (isVarArg)
         {
             // Variadic arguments follow the same C ABI classification as named ones.
+            if (isCAbi)
+                requireAggregateAbiSupport(ty);
             varInfo = abi_.classifyParam(ty, toLLVMType(ty), ctx_, isCAbi, isCAbi ? &regs : nullptr);
             if (!isCAbi || !ty->isAggregate())
             {

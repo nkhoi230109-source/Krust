@@ -113,6 +113,9 @@ private:
     DiagnosticsEngine &diags_;
     TargetABI abi_;
 
+    void requireAggregateAbiSupport(TypePtr ty);
+    bool reportedUnsupportedAbi_ = false;
+
     std::unordered_map<TypePtr, llvm::StructType *> aggTypes_;
     // Map (aggType, fieldIdx) -> LLVM struct element index (accounts for inserted padding fields!)
     std::unordered_map<TypePtr, std::vector<uint32_t>> aggFieldMap_;

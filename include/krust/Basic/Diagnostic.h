@@ -120,6 +120,7 @@ enum class DiagID {
     LinkFailed,
     DriverInvalidArg,
     DriverNoInput,
+    UnsupportedTargetAbi,
 };
 
 struct Diagnostic {

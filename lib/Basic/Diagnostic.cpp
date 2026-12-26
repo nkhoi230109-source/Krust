@@ -190,6 +190,8 @@ const char *diagCode(DiagID id)
         return "E0505";
     case DiagID::DriverNoInput:
         return "E0506";
+    case DiagID::UnsupportedTargetAbi:
+        return "E0507";
     }
     return "E9999";
 }
