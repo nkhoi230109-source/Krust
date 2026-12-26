@@ -183,6 +183,7 @@ bool Sema::analyze(TranslationUnit *tu)
     resolveAggregateHeaders(tu);
     resolveStaticAndConstHeaders(tu);
     resolveFnAndImplHeaders(tu);
+    checkRedeclarations();
     computeLayoutsAndConsts(tu);
 
     // Pass 4: Check non-generic function and method bodies
@@ -754,10 +755,21 @@ void Sema::collectTopLevelDecls(TranslationUnit *tu)
                     scopes_.insertValue({BindingKind::Static, sd->name, nullptr, sd, 0, nullptr, sd->isImported});
                     allStatics_.push_back(sd);
                 }
-                else if (!d->isImported)
+                else
                 {
-                    diags_.error(DiagID::DuplicateDeclaration, sd->nameRange,
-                                 "duplicate declaration '" + sd->name + "'");
+                    // Repeating an identical extern declaration is allowed, as in C.
+                    auto *sym = scopes_.lookupValueLocal(sd->name);
+                    StaticDecl *first = nullptr;
+                    for (StaticDecl *other : allStatics_)
+                    {
+                        if (sym && sym->decl == other && other->isExtern)
+                            first = other;
+                    }
+                    if (first)
+                        externStaticRedecls_.push_back({first, sd});
+                    else if (!d->isImported)
+                        diags_.error(DiagID::DuplicateDeclaration, sd->nameRange,
+                                     "duplicate declaration '" + sd->name + "'");
                 }
             }
             for (FnDecl *fn : eb->functions)
@@ -771,10 +783,14 @@ void Sema::collectTopLevelDecls(TranslationUnit *tu)
                     allExternFns_.push_back(fn);
                     fnMap_[fn->name] = fn;
                 }
-                else if (!d->isImported)
+                else
                 {
-                    diags_.error(DiagID::DuplicateDeclaration, fn->nameRange,
-                                 "duplicate extern function '" + fn->name + "'");
+                    auto it = fnMap_.find(fn->name);
+                    if (it != fnMap_.end() && it->second->isExtern)
+                        externFnRedecls_.push_back({it->second, fn});
+                    else if (!d->isImported)
+                        diags_.error(DiagID::DuplicateDeclaration, fn->nameRange,
+                                     "duplicate extern function '" + fn->name + "'");
                 }
             }
             break;
@@ -1037,9 +1053,13 @@ TypePtr Sema::resolveTypeExpr(TypeExpr *te)
         {
             TypePtr pt = resolveTypeExpr(p);
             checkNoVoidValue(pt, p->range, "a function parameter type");
+            if (te->abi == AbiKind::C)
+                checkNotArrayInCAbi(pt, p->range);
             ps.push_back(pt);
         }
         TypePtr ret = te->retType ? resolveTypeExpr(te->retType) : tc.unitTy();
+        if (te->retType && te->abi == AbiKind::C)
+            checkNotArrayInCAbi(ret, te->retType->range);
         te->resolvedType = tc.getFnPtrType(std::move(ps), ret, te->isVariadic, te->abi);
         return te->resolvedType;
     }
@@ -1361,6 +1381,68 @@ void Sema::resolveStaticAndConstHeaders(TranslationUnit *tu)
     }
 }
 
+namespace
+{
+
+// Same type as far as the C ABI and symbol are concerned; pointer const-ness is ignored.
+bool sameCType(TypePtr a, TypePtr b)
+{
+    if (a == b)
+        return true;
+    if (!a || !b || a->kind != b->kind)
+        return false;
+    if (a->isPtr())
+        return sameCType(a->pointee, b->pointee);
+    if (a->isFnPtr())
+    {
+        if (a->abi != b->abi || a->isVariadic != b->isVariadic || a->paramTypes.size() != b->paramTypes.size())
+            return false;
+        for (size_t i = 0; i < a->paramTypes.size(); ++i)
+        {
+            if (!sameCType(a->paramTypes[i], b->paramTypes[i]))
+                return false;
+        }
+        return sameCType(a->returnType, b->returnType);
+    }
+    if (a->isArray())
+        return a->arrayLen == b->arrayLen && sameCType(a->elemType, b->elemType);
+    return false;
+}
+
+} // namespace
+
+void Sema::checkRedeclarations()
+{
+    for (auto &[first, later] : externFnRedecls_)
+    {
+        if (first->symbolName != later->symbolName || !sameCType(first->resolvedFnType, later->resolvedFnType))
+        {
+            diags_.error(DiagID::ConflictingDeclaration, later->nameRange,
+                         "conflicting declarations of extern function '" + later->name + "': '" +
+                             first->resolvedFnType->toString() + "' and '" + later->resolvedFnType->toString() + "'");
+        }
+    }
+    for (auto &[first, later] : externStaticRedecls_)
+    {
+        later->resolvedType = resolveTypeExpr(later->type);
+        if (first->symbolName != later->symbolName || !sameCType(first->resolvedType, later->resolvedType))
+        {
+            diags_.error(DiagID::ConflictingDeclaration, later->nameRange,
+                         "conflicting declarations of extern static '" + later->name + "'");
+        }
+    }
+}
+
+void Sema::checkNotArrayInCAbi(TypePtr ty, SourceRange range)
+{
+    if (ty && ty->isArray())
+    {
+        diags_.error(DiagID::ArrayByValueInCAbi, range,
+                     "C has no by-value arrays in parameters or returns; use a pointer instead of '" +
+                         ty->toString() + "'");
+    }
+}
+
 void Sema::resolveFnAndImplHeaders(TranslationUnit *tu)
 {
     (void)tu;
@@ -1383,13 +1465,22 @@ void Sema::resolveFnAndImplHeaders(TranslationUnit *tu)
             }
         }
         std::vector<TypePtr> ptypes;
+        std::unordered_set<std::string> seenParams;
         for (auto &p : fn->params)
         {
+            if (p.name != "_" && !p.name.empty() && !seenParams.insert(p.name).second)
+            {
+                diags_.error(DiagID::DuplicateParameter, p.type->range, "duplicate parameter '" + p.name + "'");
+            }
             p.resolvedType = resolveTypeExpr(p.type);
             checkNoVoidValue(p.resolvedType, p.type->range, "a parameter type");
+            if (fn->abi == AbiKind::C || fn->isExtern)
+                checkNotArrayInCAbi(p.resolvedType, p.type->range);
             ptypes.push_back(p.resolvedType);
         }
         fn->resolvedRetType = fn->retType ? resolveTypeExpr(fn->retType) : tc.unitTy();
+        if (fn->retType && (fn->abi == AbiKind::C || fn->isExtern))
+            checkNotArrayInCAbi(fn->resolvedRetType, fn->retType->range);
         if (fn->resolvedRetType && fn->resolvedRetType->isOpaqueAggregate())
         {
             diags_.error(DiagID::VoidValueDisallowed, fn->retType->range,
@@ -1404,6 +1495,8 @@ void Sema::resolveFnAndImplHeaders(TranslationUnit *tu)
         }
     };
 
+    for (auto &[first, later] : externFnRedecls_)
+        resolveFnSig(later);
     for (FnDecl *fn : allExternFns_)
         resolveFnSig(fn);
     for (FnDecl *fn : allFns_)
@@ -1504,8 +1597,14 @@ void Sema::resolveFnAndImplHeaders(TranslationUnit *tu)
             }
             else if (m->receiver == ReceiverKind::SelfPtr)
                 ptypes.push_back(tc.getPtrType(selfTy, false));
+            std::unordered_set<std::string> seenParams;
             for (auto &p : m->params)
             {
+                if (p.name != "_" && !p.name.empty() && !seenParams.insert(p.name).second)
+                {
+                    diags_.error(DiagID::DuplicateParameter, p.type->range,
+                                 "duplicate parameter '" + p.name + "'");
+                }
                 p.resolvedType = resolveTypeExpr(p.type);
                 checkNoVoidValue(p.resolvedType, p.type->range, "a parameter type");
                 ptypes.push_back(p.resolvedType);
@@ -2157,6 +2256,8 @@ void Sema::finalizeCurrentFn()
         }
     }
 
+    checkIntLiteralRanges(fc->typedExprs);
+
     // Resolve deferred generic call instantiations after local inference finishes
     if (!fc->isGenericBody)
     {
@@ -2202,6 +2303,39 @@ void Sema::finalizeCurrentFn()
                     pc.expr->resolvedMethodInst = inst;
                 }
             }
+        }
+    }
+}
+
+void Sema::checkIntLiteralRanges(const std::vector<Expr *> &exprs)
+{
+    auto stripParens = [](const Expr *x) {
+        while (x && x->kind == ExprKind::Paren)
+            x = x->lhs;
+        return x;
+    };
+    std::unordered_set<const Expr *> negated;
+    for (const Expr *e : exprs)
+    {
+        if (e->kind == ExprKind::Unary && e->op == TokenKind::Minus)
+            negated.insert(stripParens(e->lhs));
+    }
+    for (const Expr *e : exprs)
+    {
+        if (e->kind != ExprKind::IntLit)
+            continue;
+        TypePtr ty = e->resolvedType;
+        if (!ty || !ty->isInt() || ty->bitWidth >= 128)
+            continue;
+        KrustU128 one = 1;
+        KrustU128 limit = ty->isSigned ? (one << (ty->bitWidth - 1)) - 1 : (one << ty->bitWidth) - 1;
+        // The minimum of a signed type is written as the negation of max + 1.
+        if (ty->isSigned && negated.count(e))
+            limit += 1;
+        if (e->intVal > limit && outOfRangeLiterals_.insert(e).second)
+        {
+            diags_.error(DiagID::LiteralOutOfRange, e->range,
+                         "integer literal is out of range for '" + ty->toString() + "'");
         }
     }
 }
@@ -2814,7 +2948,13 @@ TypePtr Sema::checkUnaryExpr(Expr *e, TypePtr expectedType)
         return sub->pointee;
     }
     case TokenKind::Amp: {
+        const Expr *operand = e->lhs;
+        while (operand->kind == ExprKind::Paren)
+            operand = operand->lhs;
+        const Expr *savedOperand = addressOfOperand_;
+        addressOfOperand_ = operand;
         TypePtr sub = checkExpr(e->lhs, nullptr);
+        addressOfOperand_ = savedOperand;
         if (sub->isError())
             return tc.errorTy();
         if (!e->lhs->isLValue)
@@ -2822,6 +2962,20 @@ TypePtr Sema::checkUnaryExpr(Expr *e, TypePtr expectedType)
             diags_.error(DiagID::InvalidAddressOf, e->range,
                          "cannot take address of a temporary or non-lvalue expression");
             return tc.errorTy();
+        }
+        // A plain pointer carries no alignment information, so it must not point at an under-aligned
+        // field of a packed record.
+        if (operand->resolvedAccessAlign > 0)
+        {
+            TypePtr finalTy = fc->unifier->resolve(sub);
+            if (!finalTy->isTypeVar() && !finalTy->isGenericParam() && !finalTy->containsGenericOrUnresolved() &&
+                operand->resolvedAccessAlign < layout_.alignOf(finalTy, e->range))
+            {
+                diags_.error(DiagID::MisalignedFieldRef, e->range,
+                             "cannot take the address of an under-aligned field of a packed record; "
+                             "copy the value to a local first");
+                return tc.errorTy();
+            }
         }
         return tc.getPtrType(sub, e->lhs->isConstLValue);
     }
@@ -3785,6 +3939,28 @@ TypePtr Sema::checkIndexExpr(Expr *e)
 
     if (baseTy->isArray())
     {
+        // Constant indices into a named array are checked now. Array members are left alone because
+        // C headers commonly over-index a trailing array.
+        const Expr *base = e->lhs;
+        while (base->kind == ExprKind::Paren)
+            base = base->lhs;
+        const Expr *index = e->rhs;
+        while (index->kind == ExprKind::Paren)
+            index = index->lhs;
+        bool negative = index->kind == ExprKind::Unary && index->op == TokenKind::Minus;
+        if (negative)
+            index = index->lhs;
+        if (base->kind == ExprKind::Path && index->kind == ExprKind::IntLit)
+        {
+            KrustU128 limit = baseTy->arrayLen;
+            if (addressOfOperand_ == e)
+                limit += 1; // one past the end
+            if ((negative && index->intVal != 0) || index->intVal >= limit)
+            {
+                diags_.error(DiagID::ConstIndexOutOfBounds, e->rhs->range,
+                             "index is out of bounds for '" + baseTy->toString() + "'");
+            }
+        }
         e->isLValue = e->lhs->isLValue;
         e->isConstLValue = e->lhs->isConstLValue;
         if (e->lhs->resolvedAccessAlign > 0)
@@ -3812,6 +3988,40 @@ TypePtr Sema::checkIndexExpr(Expr *e)
     }
     diags_.error(DiagID::InvalidIndexTarget, e->lhs->range, "cannot index into type '" + baseTy->toString() + "'");
     return tc.errorTy();
+}
+
+bool Sema::initsShareOneUnionMember(TypePtr unionTy, const Expr *e)
+{
+    std::vector<std::vector<uint32_t>> paths;
+    for (const auto &fi : e->fieldInits)
+    {
+        std::vector<uint32_t> path;
+        bool found = false;
+        lookupFieldPath(unionTy, fi.name, path, found);
+        if (!found || path.size() < 2)
+            return false;
+        paths.push_back(std::move(path));
+    }
+    // Any two fields must part ways inside a struct: union members would overwrite each other.
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        for (size_t j = i + 1; j < paths.size(); ++j)
+        {
+            TypePtr cur = unionTy;
+            size_t step = 0;
+            while (step < paths[i].size() && step < paths[j].size() && paths[i][step] == paths[j][step])
+            {
+                const auto &fields = cur->isStruct() ? cur->structDecl->fields : cur->unionDecl->fields;
+                const auto &params =
+                    cur->isStruct() ? cur->structDecl->genericParams : cur->unionDecl->genericParams;
+                cur = substituteType(fields[paths[i][step]].resolvedType, params, cur->genericArgs);
+                ++step;
+            }
+            if (step >= paths[i].size() || step >= paths[j].size() || !cur->isStruct())
+                return false;
+        }
+    }
+    return !paths.empty();
 }
 
 TypePtr Sema::checkStructInitExpr(Expr *e, TypePtr expectedType)
@@ -3844,8 +4054,32 @@ TypePtr Sema::checkStructInitExpr(Expr *e, TypePtr expectedType)
     {
         if (e->fieldInits.size() != 1)
         {
-            diags_.error(DiagID::UnionInitRequiresOneField, e->range,
-                         "union '" + name + "' initializer must specify exactly one field");
+            // Several initializers are fine when they are different fields of one anonymous struct.
+            if (!initsShareOneUnionMember(aggTy, e))
+            {
+                diags_.error(DiagID::UnionInitRequiresOneField, e->range,
+                             "union '" + name + "' initializer must specify exactly one field");
+                return aggTy;
+            }
+            for (auto &fi : e->fieldInits)
+            {
+                std::vector<uint32_t> path;
+                bool ok = false;
+                TypePtr ft = lookupFieldPath(aggTy, fi.name, path, ok);
+                fi.resolvedFieldIdx = path[0];
+                fi.resolvedFieldPath = path;
+                TypePtr vty = checkExpr(fi.value, ft);
+                if (!fc->unifier->unifyAssignable(vty, ft))
+                {
+                    diags_.error(DiagID::TypeMismatch, fi.value->range,
+                                 "field '" + fi.name + "': expected '" + ft->toString() + "', found '" +
+                                     fc->unifier->resolveFinal(vty)->toString() + "'");
+                }
+                else if (vty->isPtr() && ft->isPtr() && !vty->isConstPtr && ft->isConstPtr)
+                {
+                    fi.value->resolvedHasImplicitConstConv = true;
+                }
+            }
             return aggTy;
         }
         std::vector<uint32_t> fpath;

@@ -192,6 +192,20 @@ const char *diagCode(DiagID id)
         return "E0506";
     case DiagID::UnsupportedTargetAbi:
         return "E0507";
+    case DiagID::LiteralOutOfRange:
+        return "E0346";
+    case DiagID::ArrayByValueInCAbi:
+        return "E0347";
+    case DiagID::MisalignedFieldRef:
+        return "E0348";
+    case DiagID::ConstIndexOutOfBounds:
+        return "E0349";
+    case DiagID::DuplicateParameter:
+        return "E0219";
+    case DiagID::ConflictingDeclaration:
+        return "E0220";
+    case DiagID::NestingTooDeep:
+        return "E0120";
     }
     return "E9999";
 }

@@ -121,6 +121,15 @@ enum class DiagID {
     DriverInvalidArg,
     DriverNoInput,
     UnsupportedTargetAbi,
+
+    // Added checks
+    LiteralOutOfRange,
+    ArrayByValueInCAbi,
+    MisalignedFieldRef,
+    ConstIndexOutOfBounds,
+    DuplicateParameter,
+    ConflictingDeclaration,
+    NestingTooDeep,
 };
 
 struct Diagnostic {

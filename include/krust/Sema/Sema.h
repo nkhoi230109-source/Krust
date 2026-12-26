@@ -175,6 +175,16 @@ private:
     std::vector<FnDecl *> allExternFns_;
     std::unordered_map<std::string, FnDecl *> fnMap_;
 
+    void checkNotArrayInCAbi(TypePtr ty, SourceRange range);
+    void checkRedeclarations();
+    std::vector<std::pair<FnDecl *, FnDecl *>> externFnRedecls_;             // {first, later}
+    std::vector<std::pair<StaticDecl *, StaticDecl *>> externStaticRedecls_; // {first, later}
+    bool initsShareOneUnionMember(TypePtr unionTy, const Expr *e);
+    void checkIntLiteralRanges(const std::vector<Expr *> &exprs);
+    std::unordered_set<const Expr *> outOfRangeLiterals_;
+    // Operand of the '&' currently being checked (a one-past-the-end index is valid there).
+    const Expr *addressOfOperand_ = nullptr;
+
     std::vector<FnContext> fnStack_;
     FnContext *curFn() { return fnStack_.empty() ? nullptr : &fnStack_.back(); }
     uint32_t monoDepth_ = 0;
