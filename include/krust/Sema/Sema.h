@@ -180,6 +180,8 @@ private:
     std::vector<std::pair<FnDecl *, FnDecl *>> externFnRedecls_;             // {first, later}
     std::vector<std::pair<StaticDecl *, StaticDecl *>> externStaticRedecls_; // {first, later}
     bool initsShareOneUnionMember(TypePtr unionTy, const Expr *e);
+    void checkStaticInit(StaticDecl *sd, ConstEvaluator &ev);
+    void foldStaticInit(Expr *e, TypePtr ty, ConstEvaluator &ev);
     void checkIntLiteralRanges(const std::vector<Expr *> &exprs);
     std::unordered_set<const Expr *> outOfRangeLiterals_;
     // Operand of the '&' currently being checked (a one-past-the-end index is valid there).

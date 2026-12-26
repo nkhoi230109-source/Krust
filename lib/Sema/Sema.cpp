@@ -1760,53 +1760,108 @@ void Sema::computeLayoutsAndConsts(TranslationUnit *tu)
     {
         evalEnumDecl(ed, ev);
     }
-    // Validate static initializers and persist evaluated constant values for CodeGen
+    // Type-check static initializers and evaluate their scalar leaves for CodeGen
     for (StaticDecl *sd : allStatics_)
     {
-        if (sd->isExtern || !sd->initExpr)
+        if (sd->isExtern || sd->isImported || !sd->initExpr)
             continue;
-        if (sd->resolvedType->isInt() || sd->resolvedType->isFloat() || sd->resolvedType->isBool() ||
-            sd->resolvedType->isEnum() || sd->resolvedType->isPtr() || sd->resolvedType->isFnPtr())
-        {
-            const Expr *unwrapped = sd->initExpr;
-            while (unwrapped->kind == ExprKind::Paren)
-                unwrapped = unwrapped->lhs;
-            if (unwrapped->kind == ExprKind::Null || unwrapped->kind == ExprKind::CStringLit)
-            {
-                continue;
-            }
-            if (unwrapped->kind == ExprKind::Cast && unwrapped->lhs)
-            {
-                const Expr *inner = unwrapped->lhs;
-                while (inner->kind == ExprKind::Paren)
-                    inner = inner->lhs;
-                if (inner->kind == ExprKind::Null || inner->kind == ExprKind::CStringLit)
-                {
-                    continue;
-                }
-            }
-            auto cv = ev.eval(sd->initExpr, sd->resolvedType);
-            if (cv)
-            {
-                if (cv->kind == ConstValue::Kind::Bool)
-                {
-                    sd->constInitKind = StaticDecl::StaticConstKind::Bool;
-                    sd->constInitBoolVal = cv->boolVal;
-                    sd->constInitIntBits = cv->boolVal ? 1 : 0;
-                }
-                else if (cv->kind == ConstValue::Kind::Float)
-                {
-                    sd->constInitKind = StaticDecl::StaticConstKind::Float;
-                    sd->constInitFloatVal = cv->floatVal;
-                }
-                else
-                {
-                    sd->constInitKind = StaticDecl::StaticConstKind::Int;
-                    sd->constInitIntBits = cv->intBits;
-                }
-            }
-        }
+        checkStaticInit(sd, ev);
     }
+}
+
+void Sema::checkStaticInit(StaticDecl *sd, ConstEvaluator &ev)
+{
+    TypePtr declared = sd->resolvedType;
+    if (!declared || declared->isError())
+        return;
+
+    const Expr *leaf = sd->initExpr;
+    while (leaf->kind == ExprKind::Paren)
+        leaf = leaf->lhs;
+    if (leaf->kind == ExprKind::Unary && leaf->op == TokenKind::Minus)
+        leaf = leaf->lhs;
+    // A bare integer literal may initialise a float or pointer static ('static x: f64 = 0;').
+    bool numericShorthand =
+        leaf->kind == ExprKind::IntLit && (declared->isFloat() || declared->isPtr() || declared->isFnPtr());
+
+    if (!numericShorthand)
+    {
+        scopes_.push();
+        FnContext fc;
+        fc.returnType = ctx_.types().unitTy();
+        fc.unifier = std::make_unique<TypeUnifier>(ctx_.types());
+        fnStack_.push_back(std::move(fc));
+        uint64_t errorsBefore = diags_.errorCount();
+        TypePtr actual = checkExpr(sd->initExpr, declared);
+        if (!actual->isError() && !curFn()->unifier->unifyAssignable(actual, declared))
+        {
+            diags_.error(DiagID::TypeMismatch, sd->initExpr->range,
+                         "expected '" + declared->toString() + "', found '" +
+                             curFn()->unifier->resolveFinal(actual)->toString() + "'");
+        }
+        finalizeCurrentFn();
+        fnStack_.pop_back();
+        scopes_.pop();
+        if (diags_.errorCount() != errorsBefore)
+            return;
+    }
+    foldStaticInit(sd->initExpr, declared, ev);
+}
+
+void Sema::foldStaticInit(Expr *e, TypePtr ty, ConstEvaluator &ev)
+{
+    if (!e || !ty)
+        return;
+    switch (e->kind)
+    {
+    case ExprKind::Paren:
+        foldStaticInit(e->lhs, ty, ev);
+        return;
+    case ExprKind::Null:
+    case ExprKind::CStringLit:
+        return;
+    case ExprKind::StructInit:
+        for (auto &fi : e->fieldInits)
+            foldStaticInit(fi.value, fi.value->resolvedType, ev);
+        return;
+    case ExprKind::ArrayInit:
+        for (Expr *element : e->elements)
+            foldStaticInit(element, ty->isArray() ? ty->elemType : element->resolvedType, ev);
+        return;
+    case ExprKind::ArrayRepeat:
+        foldStaticInit(e->lhs, ty->isArray() ? ty->elemType : e->lhs->resolvedType, ev);
+        return;
+    case ExprKind::Path:
+        if (e->bindingKind == BindingKind::Function)
+            return; // address of a function
+        break;
+    case ExprKind::Cast: {
+        const Expr *inner = e->lhs;
+        while (inner->kind == ExprKind::Paren)
+            inner = inner->lhs;
+        if (inner->kind == ExprKind::Null || inner->kind == ExprKind::CStringLit ||
+            (inner->kind == ExprKind::Path && inner->bindingKind == BindingKind::Function))
+        {
+            return;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+
+    auto value = ev.eval(e, ty);
+    if (!value)
+        return;
+    if (value->kind == ConstValue::Kind::Float)
+    {
+        e->staticValueKind = Expr::StaticValueKind::Float;
+        e->staticFloat = value->floatVal;
+        return;
+    }
+    e->staticValueKind = (value->kind == ConstValue::Kind::Int && value->isSigned) ? Expr::StaticValueKind::Int
+                                                                                  : Expr::StaticValueKind::UInt;
+    e->staticBits = value->kind == ConstValue::Kind::Bool ? (value->boolVal ? 1 : 0) : value->intBits;
 }
 
 void Sema::validateMainFn(const FnDecl *fn)

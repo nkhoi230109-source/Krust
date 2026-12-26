@@ -275,6 +275,18 @@ struct Expr {
     // StructInit
     std::vector<FieldInit> fieldInits;
 
+    // Evaluated scalar leaf of a 'static' initializer (set by Sema)
+    enum class StaticValueKind
+    {
+        None,
+        Int,
+        UInt,
+        Float,
+    };
+    StaticValueKind staticValueKind = StaticValueKind::None;
+    KrustU128 staticBits = 0;
+    double staticFloat = 0.0;
+
     // ArrayInit / ArrayRepeat
     std::vector<Expr *> elements;
     Expr *repeatCount = nullptr;
@@ -478,13 +490,6 @@ struct ConstDecl {
 };
 
 struct StaticDecl {
-    enum class StaticConstKind : uint8_t {
-        None,
-        Int,
-        Float,
-        Bool,
-    };
-
     std::vector<Attribute> rawAttrs;
     DeclAttrs attrs;
     std::string name;
@@ -498,11 +503,6 @@ struct StaticDecl {
     std::string symbolName;
     bool isImported = false;
     FileID sourceFileID = kInvalidFileID;
-    // Evaluated constant initializer populated by Sema
-    StaticConstKind constInitKind = StaticConstKind::None;
-    KrustU128 constInitIntBits = 0;
-    double constInitFloatVal = 0.0;
-    bool constInitBoolVal = false;
 };
 
 struct FnDecl {

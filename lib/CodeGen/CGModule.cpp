@@ -248,120 +248,6 @@ void CGModule::emitAggregateTypes(const TranslationUnit &tu)
     }
 }
 
-llvm::Constant *CGModule::emitConstExpr(const Expr *e, TypePtr expectedTy)
-{
-    if (!e)
-        return nullptr;
-    llvm::Type *expLL = expectedTy ? toLLVMType(expectedTy) : nullptr;
-    switch (e->kind)
-    {
-    case ExprKind::Paren:
-        return emitConstExpr(e->lhs, expectedTy);
-    case ExprKind::IntLit:
-        if (expLL && expLL->isIntegerTy())
-        {
-            llvm::APInt ap(
-                expLL->getIntegerBitWidth(),
-                llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(e->intVal), static_cast<uint64_t>(e->intVal >> 64)});
-            return llvm::ConstantInt::get(expLL, ap);
-        }
-        return llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), static_cast<uint64_t>(e->intVal));
-    case ExprKind::ByteLit:
-        return llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), e->byteVal);
-    case ExprKind::BoolLit:
-        return llvm::ConstantInt::get(llvm::Type::getInt1Ty(ctx_), e->boolVal ? 1 : 0);
-    case ExprKind::FloatLit:
-        if (expLL && expLL->isFloatTy())
-            return llvm::ConstantFP::get(expLL, e->floatVal);
-        return llvm::ConstantFP::get(llvm::Type::getDoubleTy(ctx_), e->floatVal);
-    case ExprKind::Null:
-        return llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
-    case ExprKind::CStringLit: {
-        auto *ptr = emitCString(e->strVal);
-        return llvm::cast<llvm::Constant>(ptr);
-    }
-    case ExprKind::SizeOf:
-    case ExprKind::AlignOf:
-    case ExprKind::OffsetOf:
-        return llvm::ConstantInt::get(llvm::Type::getIntNTy(ctx_, target_.pointerBits()), e->resolvedConstOffset);
-    case ExprKind::Unary: {
-        auto *sub = emitConstExpr(e->lhs, expectedTy);
-        if (!sub)
-            return nullptr;
-        if (e->op == TokenKind::Minus)
-        {
-            if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(sub))
-            {
-                return llvm::ConstantInt::get(ci->getType(), -ci->getValue());
-            }
-            if (auto *cf = llvm::dyn_cast<llvm::ConstantFP>(sub))
-            {
-                llvm::APFloat apf = cf->getValueAPF();
-                apf.changeSign();
-                return llvm::ConstantFP::get(cf->getType(), apf);
-            }
-        }
-        else if (e->op == TokenKind::Bang)
-        {
-            if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(sub))
-            {
-                return llvm::ConstantInt::get(ci->getType(), ~ci->getValue());
-            }
-        }
-        return sub;
-    }
-    case ExprKind::Cast: {
-        auto *sub = emitConstExpr(e->lhs, nullptr);
-        if (!sub || !expLL)
-            return sub;
-        if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(sub))
-        {
-            if (expLL->isIntegerTy())
-            {
-                bool isSigned = e->lhs->resolvedType && e->lhs->resolvedType->isSigned;
-                llvm::APInt v = isSigned ? ci->getValue().sextOrTrunc(expLL->getIntegerBitWidth())
-                                         : ci->getValue().zextOrTrunc(expLL->getIntegerBitWidth());
-                return llvm::ConstantInt::get(expLL, v);
-            }
-            if (expLL->isPointerTy())
-            {
-                return llvm::ConstantExpr::getIntToPtr(ci, expLL);
-            }
-        }
-        return sub;
-    }
-    case ExprKind::Path: {
-        if (e->bindingKind == BindingKind::Const && e->resolvedDecl)
-        {
-            auto *cd = static_cast<const ConstDecl *>(e->resolvedDecl);
-            if (cd->resolvedType->isBool())
-            {
-                return llvm::ConstantInt::get(llvm::Type::getInt1Ty(ctx_), cd->resolvedBoolVal ? 1 : 0);
-            }
-            if (cd->resolvedType->isFloat())
-            {
-                return llvm::ConstantFP::get(toLLVMType(cd->resolvedType), cd->resolvedFloatVal);
-            }
-            auto *it = toLLVMType(cd->resolvedType);
-            llvm::APInt ap(it->getIntegerBitWidth(),
-                           llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(cd->resolvedIntVal),
-                                                    static_cast<uint64_t>(cd->resolvedIntVal >> 64)});
-            return llvm::ConstantInt::get(it, ap);
-        }
-        if (e->bindingKind == BindingKind::EnumVariant && e->resolvedDecl)
-        {
-            auto *ed = static_cast<const EnumDecl *>(e->resolvedDecl);
-            auto *it = toLLVMType(ed->resolvedUnderlyingType);
-            return llvm::ConstantInt::get(it, static_cast<uint64_t>(ed->variants[e->resolvedIndex].resolvedValue),
-                                          ed->resolvedUnderlyingType->isSigned);
-        }
-        return nullptr;
-    }
-    default:
-        return nullptr;
-    }
-}
-
 void CGModule::declareStatic(const StaticDecl *sd)
 {
     if (globals_.count(sd->symbolName))
@@ -377,6 +263,149 @@ void CGModule::declareStatic(const StaticDecl *sd)
     globals_[sd->symbolName] = gv;
 }
 
+llvm::Constant *CGModule::emitStaticScalar(const Expr *e, TypePtr ty)
+{
+    llvm::Type *llTy = toLLVMType(ty);
+    const bool isFloatValue = e->staticValueKind == Expr::StaticValueKind::Float;
+    if (llTy->isFloatingPointTy())
+    {
+        double v = e->staticFloat;
+        if (!isFloatValue)
+        {
+            v = e->staticValueKind == Expr::StaticValueKind::Int
+                    ? static_cast<double>(static_cast<KrustI128>(e->staticBits))
+                    : static_cast<double>(e->staticBits);
+        }
+        return llvm::ConstantFP::get(llTy, v);
+    }
+    if (isFloatValue)
+        return nullptr;
+    llvm::APInt bits(128, llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(e->staticBits),
+                                                   static_cast<uint64_t>(e->staticBits >> 64)});
+    if (llTy->isPointerTy())
+    {
+        if (e->staticBits == 0)
+            return llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(llTy));
+        auto *intTy = llvm::Type::getIntNTy(ctx_, target_.pointerBits());
+        return llvm::ConstantExpr::getIntToPtr(llvm::ConstantInt::get(intTy, bits.trunc(target_.pointerBits())), llTy);
+    }
+    if (ty->isBool())
+        return llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), e->staticBits != 0 ? 1 : 0);
+    if (llTy->isIntegerTy())
+        return llvm::ConstantInt::get(llTy, bits.zextOrTrunc(llTy->getIntegerBitWidth()));
+    return nullptr;
+}
+
+// Builds a constant with the same size and field offsets as `ty`. Its LLVM type can differ from
+// toLLVMType(ty) (unions, anonymous members), so aggregates are emitted as packed literal structs.
+llvm::Constant *CGModule::emitStaticInit(const Expr *e, TypePtr ty)
+{
+    if (!e || !ty)
+        return nullptr;
+    if (e->staticValueKind != Expr::StaticValueKind::None)
+        return emitStaticScalar(e, ty);
+
+    auto *i8Ty = llvm::Type::getInt8Ty(ctx_);
+    auto padding = [&](uint64_t bytes) -> llvm::Constant * {
+        return llvm::ConstantAggregateZero::get(llvm::ArrayType::get(i8Ty, bytes));
+    };
+
+    switch (e->kind)
+    {
+    case ExprKind::Paren:
+    case ExprKind::Cast:
+        return emitStaticInit(e->lhs, ty);
+    case ExprKind::Null:
+        return llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+    case ExprKind::CStringLit:
+        return llvm::cast<llvm::Constant>(emitCString(e->strVal));
+    case ExprKind::Path: {
+        if (e->bindingKind != BindingKind::Function)
+            return nullptr;
+        if (auto it = functions_.find(e->resolvedCalleeSymbol); it != functions_.end())
+            return it->second;
+        if (e->resolvedDecl)
+        {
+            auto *fn = static_cast<const FnDecl *>(e->resolvedDecl);
+            if (auto it = functions_.find(fn->symbolName); it != functions_.end())
+                return it->second;
+        }
+        return nullptr;
+    }
+    case ExprKind::ArrayInit:
+    case ExprKind::ArrayRepeat: {
+        if (!ty->isArray())
+            return nullptr;
+        const bool repeat = e->kind == ExprKind::ArrayRepeat;
+        std::vector<llvm::Constant *> items;
+        const uint64_t count = repeat ? ty->arrayLen : e->elements.size();
+        llvm::Constant *repeated = repeat ? emitStaticInit(e->lhs, ty->elemType) : nullptr;
+        if (repeat && !repeated)
+            return nullptr;
+        if (repeat && repeated->isNullValue())
+            return llvm::ConstantAggregateZero::get(llvm::ArrayType::get(repeated->getType(), count));
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            llvm::Constant *item = repeat ? repeated : emitStaticInit(e->elements[i], ty->elemType);
+            if (!item)
+                return nullptr;
+            items.push_back(item);
+        }
+        bool uniform = std::all_of(items.begin(), items.end(),
+                                   [&](llvm::Constant *c) { return c->getType() == items[0]->getType(); });
+        if (uniform)
+            return llvm::ConstantArray::get(llvm::ArrayType::get(items[0]->getType(), items.size()), items);
+        return llvm::ConstantStruct::getAnon(ctx_, items, /*Packed=*/true);
+    }
+    case ExprKind::StructInit: {
+        std::vector<std::pair<uint64_t, llvm::Constant *>> parts;
+        for (const auto &fi : e->fieldInits)
+        {
+            // Walk the field path (anonymous members nest) to find the byte offset and field type.
+            std::vector<uint32_t> path = fi.resolvedFieldPath;
+            if (path.empty())
+                path.push_back(fi.resolvedFieldIdx);
+            TypePtr cur = ty;
+            uint64_t offset = 0;
+            for (uint32_t idx : path)
+            {
+                auto lay = layout_.computeRecordLayout(cur);
+                if (!lay || idx >= lay->fieldOffsets.size())
+                    return nullptr;
+                offset += lay->fieldOffsets[idx];
+                const auto &fields = cur->isStruct() ? cur->structDecl->fields : cur->unionDecl->fields;
+                const auto &params =
+                    cur->isStruct() ? cur->structDecl->genericParams : cur->unionDecl->genericParams;
+                TypePtr next = fields[idx].resolvedType;
+                if (!params.empty() && !cur->genericArgs.empty())
+                    next = layout_.substituteFieldType(next, params, cur->genericArgs);
+                cur = next;
+            }
+            llvm::Constant *value = emitStaticInit(fi.value, cur);
+            if (!value)
+                return nullptr;
+            parts.push_back({offset, value});
+        }
+        std::sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        std::vector<llvm::Constant *> body;
+        uint64_t at = 0;
+        for (const auto &[offset, value] : parts)
+        {
+            if (offset > at)
+                body.push_back(padding(offset - at));
+            body.push_back(value);
+            at = offset + mod_.getDataLayout().getTypeAllocSize(value->getType());
+        }
+        uint64_t size = layout_.sizeOf(ty);
+        if (size > at)
+            body.push_back(padding(size - at));
+        return llvm::ConstantStruct::getAnon(ctx_, body, /*Packed=*/true);
+    }
+    default:
+        return nullptr;
+    }
+}
+
 void CGModule::emitStaticDef(const StaticDecl *sd)
 {
     if (sd->isExtern || sd->isImported)
@@ -384,46 +413,29 @@ void CGModule::emitStaticDef(const StaticDecl *sd)
     auto *gv = globals_[sd->symbolName];
     if (!gv)
         return;
-    llvm::Constant *init = nullptr;
-    llvm::Type *valTy = gv->getValueType();
-    if (sd->constInitKind == StaticDecl::StaticConstKind::Bool)
+    if (!sd->initExpr)
     {
-        init = llvm::ConstantInt::get(llvm::Type::getInt1Ty(ctx_), sd->constInitBoolVal ? 1 : 0);
+        gv->setInitializer(llvm::Constant::getNullValue(gv->getValueType()));
+        return;
     }
-    else if (sd->constInitKind == StaticDecl::StaticConstKind::Float && valTy->isFloatingPointTy())
-    {
-        init = llvm::ConstantFP::get(valTy, sd->constInitFloatVal);
-    }
-    else if (sd->constInitKind == StaticDecl::StaticConstKind::Int)
-    {
-        if (valTy->isIntegerTy())
-        {
-            llvm::APInt ap(valTy->getIntegerBitWidth(),
-                           llvm::ArrayRef<uint64_t>{static_cast<uint64_t>(sd->constInitIntBits),
-                                                    static_cast<uint64_t>(sd->constInitIntBits >> 64)});
-            init = llvm::ConstantInt::get(valTy, ap);
-        }
-        else if (valTy->isPointerTy())
-        {
-            if (sd->constInitIntBits == 0)
-            {
-                init = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(valTy));
-            }
-            else
-            {
-                auto *ptrIntTy = llvm::Type::getIntNTy(ctx_, target_.pointerBits());
-                auto *ci = llvm::ConstantInt::get(ptrIntTy, static_cast<uint64_t>(sd->constInitIntBits));
-                init = llvm::ConstantExpr::getIntToPtr(ci, valTy);
-            }
-        }
-    }
+    llvm::Constant *init = emitStaticInit(sd->initExpr, sd->resolvedType);
     if (!init)
     {
-        init = emitConstExpr(sd->initExpr, sd->resolvedType);
+        diags_.error(DiagID::InvalidConstExpr, sd->initExpr->range,
+                     "cannot evaluate the initializer of static '" + sd->name + "' at compile time");
+        return;
     }
-    if (!init)
+    if (init->getType() != gv->getValueType())
     {
-        init = llvm::Constant::getNullValue(valTy);
+        // Same layout, different LLVM type: rebuild the global around the initializer's type.
+        auto *replacement = new llvm::GlobalVariable(mod_, init->getType(), gv->isConstant(), gv->getLinkage(),
+                                                     nullptr, "", gv, gv->getThreadLocalMode());
+        replacement->setAlignment(gv->getAlign());
+        replacement->takeName(gv);
+        gv->replaceAllUsesWith(replacement);
+        gv->eraseFromParent();
+        gv = replacement;
+        globals_[sd->symbolName] = gv;
     }
     gv->setInitializer(init);
 }
@@ -769,12 +781,6 @@ bool CGModule::emitTranslationUnit(const TranslationUnit &tu)
                 declareStatic(sd);
         }
     }
-    for (Decl *d : tu.decls)
-    {
-        if (d->kind == DeclKind::Static)
-            emitStaticDef(d->staticDecl);
-    }
-
     // Declare all functions and methods
     for (Decl *d : tu.decls)
     {
@@ -801,6 +807,13 @@ bool CGModule::emitTranslationUnit(const TranslationUnit &tu)
         declareFn(fn);
     for (const MethodDecl *m : tu.instantiatedMethods)
         declareMethod(m);
+
+    // Static initializers may take the address of functions declared above
+    for (Decl *d : tu.decls)
+    {
+        if (d->kind == DeclKind::Static)
+            emitStaticDef(d->staticDecl);
+    }
 
     // Emit bodies
     for (Decl *d : tu.decls)

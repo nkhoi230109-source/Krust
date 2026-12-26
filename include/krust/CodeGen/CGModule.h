@@ -50,7 +50,6 @@ private:
     void emitAggregateTypes(const TranslationUnit &tu);
     void declareStatic(const StaticDecl *sd);
     void emitStaticDef(const StaticDecl *sd);
-    llvm::Constant *emitConstExpr(const Expr *e, TypePtr expectedTy);
     void declareFn(const FnDecl *fn);
     void declareMethod(const MethodDecl *m);
     void emitFnBody(const FnDecl *fn);
@@ -113,6 +112,8 @@ private:
     DiagnosticsEngine &diags_;
     TargetABI abi_;
 
+    llvm::Constant *emitStaticScalar(const Expr *e, TypePtr ty);
+    llvm::Constant *emitStaticInit(const Expr *e, TypePtr ty);
     void requireAggregateAbiSupport(TypePtr ty);
     bool reportedUnsupportedAbi_ = false;
 
