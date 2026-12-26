@@ -3,7 +3,6 @@
 const EXIT_SUCCESS: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
 const RAND_MAX: i32 = 2147483647;
-const MB_CUR_MAX: usize = 16usize;
 
 #[repr(C)]
 struct div_t {
@@ -28,6 +27,8 @@ type AtExitFn = extern "C" fn();
 
 #[link("c")]
 extern "C" {
+    // C's MB_CUR_MAX depends on the current locale, so it cannot be a constant.
+    fn __ctype_get_mb_cur_max() -> usize;
     // Memory allocation
     fn malloc(size: usize) -> *void;
     fn calloc(nmemb: usize, size: usize) -> *void;

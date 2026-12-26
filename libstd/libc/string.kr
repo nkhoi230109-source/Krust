@@ -39,6 +39,8 @@ extern "C" {
     fn strdup(s: const *u8) -> *u8;
     fn strndup(s: const *u8, n: usize) -> *u8;
     fn strerror(errnum: i32) -> *u8;
+    // glibc's plain 'strerror_r' symbol is the GNU variant (returns a pointer); this is the POSIX one.
+    #[link_name = "__xpg_strerror_r"]
     fn strerror_r(errnum: i32, buf: *u8, buflen: usize) -> i32;
     fn strsignal(sig: i32) -> *u8;
     fn ffs(i: i32) -> i32;
