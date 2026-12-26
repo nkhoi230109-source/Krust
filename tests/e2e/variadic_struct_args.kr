@@ -1,0 +1,12 @@
+// C_HELPER: c_helpers/variadic_struct_helper.c
+// EXPECT_STDOUT: 1 2 3 4 | 5 6 7 | 1.5 2.5 | -1 2 3 | 9
+
+#[repr(C)] struct Big { a: i64, b: i64, c: i64 }
+#[repr(C)] struct Pair { a: f64, b: f64 }
+#[repr(C)] struct Tiny { a: i8, b: i8, c: i8 }
+extern "C" { fn take(n: i32, ...); }
+
+fn main() {
+    take(8, 1, 2, 3, 4, Big { a: 5i64, b: 6i64, c: 7i64 }, Pair { a: 1.5, b: 2.5 },
+         Tiny { a: -1i8, b: 2i8, c: 3i8 }, 9);
+}

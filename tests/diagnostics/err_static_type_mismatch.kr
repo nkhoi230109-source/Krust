@@ -1,0 +1,4 @@
+// EXPECT_ERR: E0301
+
+struct S { a: i32 }
+static B: S = S { a: true };

@@ -1,0 +1,8 @@
+// KRUST_FLAGS: -O0
+// CHECK: ; Function Attrs: returns_twice
+// CHECK: define i32 @main()
+// CHECK: ret i32 0
+
+extern "C" { fn setjmp(env: *u8) -> i32; }
+
+fn main() { let env = [0u8; 256]; setjmp(&env[0]); }

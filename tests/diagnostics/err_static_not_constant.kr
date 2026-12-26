@@ -1,0 +1,4 @@
+// EXPECT_ERR: E0328
+
+fn g() -> i32 { 1 }
+static A: [i32; 2] = [g(), 1];

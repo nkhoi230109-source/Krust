@@ -1,0 +1,3 @@
+// EXPECT_ERR: E0346
+
+fn main() -> i32 { let a: u8 = 300; a as i32 }

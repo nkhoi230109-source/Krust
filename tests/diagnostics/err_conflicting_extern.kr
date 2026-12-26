@@ -1,0 +1,5 @@
+// EXPECT_ERR: E0220
+
+import "conflict_dep/abs_i32.kr";
+import "conflict_dep/abs_i64.kr";
+fn main() -> i32 { 0 }

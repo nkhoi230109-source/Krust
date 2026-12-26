@@ -1,0 +1,3 @@
+// EXPECT_ERR: E0347
+
+extern "C" { fn f(a: [i32; 3]); }

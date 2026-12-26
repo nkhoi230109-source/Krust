@@ -1,0 +1,24 @@
+// KRUST_FLAGS: -I libstd
+// EXPECT_STDOUT: -2 0 -3
+// EXPECT_STDOUT: 0 No such file or directory
+// EXPECT_STDOUT: mb=1 sigsetjmp=0 union=3
+
+import "std.kr";
+import "e2e_dep/consts.inc";
+
+const A: i64 = (!10i64) >> 3i64;
+const B: i64 = (!0i64) / 8i64;
+const C: i8 = (!2i8) % 5i8;
+
+union Split { struct { a: u16, b: u16 } whole: u32 }
+
+fn main() {
+    printf(c"%lld %lld %d\n", A, B, C as i32);
+    let buf = [0u8; 128];
+    let r = strerror_r(2, &buf[0], 128usize);
+    printf(c"%d %s\n", r, &buf[0]);
+    let env: jmp_buf;
+    let s = Split { a: 1u16, b: 2u16 };
+    printf(c"mb=%zu sigsetjmp=%d union=%d\n", __ctype_get_mb_cur_max(), sigsetjmp(&env, 0),
+           s.a as i32 + s.b as i32 + ZERO);
+}

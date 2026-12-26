@@ -1,0 +1,5 @@
+// EXPECT_ERR: E0507
+// KRUST_FLAGS: --target=aarch64-unknown-linux-gnu --emit=llvm-ir
+#[repr(C)] struct Big { a: i64, b: i64, c: i64 }
+extern "C" { fn take(x: Big); }
+fn main() { take(Big { a: 1i64, b: 2i64, c: 3i64 }); }

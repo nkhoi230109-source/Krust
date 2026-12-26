@@ -1,0 +1,33 @@
+// C_HELPER: c_helpers/static_init_helper.c
+// EXPECT_STDOUT: C: 4 42 hello | 2.5 | 7 1 2 1 -1.5 4294967295 | 1 6 | 68719476736 | 1.5 1.5
+// EXPECT_STDOUT: Krust: 4 42 hello | 2.5 | 7 1 2 1 -1.5 4294967295 | 1 6
+// EXPECT_STDOUT: -2 8 1 | -3 2 0 -7 1
+// EXPECT_STDOUT: mutable: 99
+
+type F = extern "C" fn(i32) -> i32;
+extern "C" fn h(x: i32) -> i32 { x + 1 }
+#[repr(C)] struct D { id: i32, f: F, p: *void, s: const *u8 }
+union U { f: f32, i: i32 }
+#[repr(C)] struct A { tag: u8, union { struct { lo: u16, hi: u16 } all: u32 } b: bool, d: f64 }
+const K: i32 = 4;
+static T: [D; 3] = [D { id: K, f: h, p: c"a" as *void, s: c"hello" }, D { id: -2, f: null, p: null, s: null }, D { id: K * 2, f: h, p: 16usize as *void, s: c"z" }];
+static u: U = U { f: 2.5 };
+static an: [A; 2] = [A { tag: 7, lo: 1, hi: 2, b: true, d: -1.5 }, A { tag: 8, all: 0xFFFFFFFF, b: false, d: 0.0 }];
+static grid: [[i32; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+static wide: i128 = 1i128 << 100i128;
+static fs: [f32; 3] = [1.5; 3];
+static big: [u8; 100000] = [0; 100000];
+static fill: [i16; 1000] = [-3; 1000];
+static scalar_fn: F = h;
+static zf: f64 = 0;
+static nf: f32 = -7;
+static np: *u8 = 0;
+extern "C" { fn printf(f: const *u8, ...) -> i32; fn c_check(); fn fflush(s: *void) -> i32; }
+fn main() -> i32 {
+    c_check();
+    fflush(null);
+    printf(c"Krust: %d %d %s | %g | %d %d %d %d %g %u | %d %d\n", T[0].id, T[0].f(41), T[0].s, u.f as f64, an[0].tag as i32, an[0].lo as i32, an[0].hi as i32, an[0].b as i32, an[0].d, an[1].all, grid[0][0], grid[1][2]);
+    printf(c"%d %d %d | %d %d %g %g %d\n", T[1].id, T[2].id, (T[1].f == null) as i32, big[99999] as i32 + fill[999] as i32, scalar_fn(1), zf, nf as f64, (np == null) as i32);
+    T[0].id = 99; printf(c"mutable: %d\n", T[0].id);
+    0
+}

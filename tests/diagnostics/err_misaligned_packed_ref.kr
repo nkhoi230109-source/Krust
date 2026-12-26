@@ -1,0 +1,4 @@
+// EXPECT_ERR: E0348
+
+#[repr(C)] #[packed] struct S { a: u8, b: u32 }
+fn main() -> i32 { let s = S { a: 1u8, b: 2u32 }; let p = &s.b; *p as i32 }

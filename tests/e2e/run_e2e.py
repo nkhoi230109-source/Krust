@@ -95,7 +95,9 @@ def run_suite_diagnostics(krustc: Path, root: Path) -> int:
     for t in tests:
         dirs = parse_directives(t)
         expect_warn = dirs.get("EXPECT_MODE", ["error"])[0] == "warning"
-        cmd = [str(krustc), str(t), "--emit=sema"]
+        # Tests for code generation diagnostics override the default front-end-only run.
+        flags = dirs.get("KRUST_FLAGS", ["--emit=sema"])[0].split()
+        cmd = [str(krustc), str(t), *flags]
         r = run_cmd(cmd)
         if not expect_warn and r.returncode == 0:
             print(f"[FAIL] {t.name}: expected compile error, but succeeded")
