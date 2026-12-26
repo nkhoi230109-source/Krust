@@ -426,6 +426,9 @@ void CGModule::declareFn(const FnDecl *fn)
     std::vector<ABIArgInfo> paramInfos;
     ABIArgInfo retInfo;
     auto *fnTy = createLLVMFunctionType(fn->resolvedRetType, paramTys, fn->isVariadic, isCAbi, paramInfos, retInfo);
+    // The C runtime reads main's return value, so a unit-returning main must still return an int.
+    if (!fn->isExtern && fn->symbolName == "main" && fn->resolvedRetType && fn->resolvedRetType->isUnit())
+        fnTy = llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx_), fnTy->params(), fnTy->isVarArg());
 
     llvm::GlobalValue::LinkageTypes linkage = llvm::GlobalValue::ExternalLinkage;
     if (fn->isExtern || fn->isImported)
@@ -527,6 +530,19 @@ void CGModule::emitFnBody(const FnDecl *fn)
     if (!llvmFn || !llvmFn->empty())
         return;
     emitBodyCommon(llvmFn, fn->resolvedRetType, fn->abi == AbiKind::C, fn->params, nullptr, fn->body);
+
+    if (fn->resolvedRetType->isUnit() && llvmFn->getReturnType()->isIntegerTy(32))
+    {
+        for (auto &bb : *llvmFn)
+        {
+            auto *ret = llvm::dyn_cast_or_null<llvm::ReturnInst>(bb.getTerminator());
+            if (!ret || ret->getReturnValue())
+                continue;
+            llvm::IRBuilder<> b(ret);
+            b.CreateRet(b.getInt32(0));
+            ret->eraseFromParent();
+        }
+    }
 }
 
 void CGModule::emitMethodBody(const MethodDecl *m)
