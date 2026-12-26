@@ -54,6 +54,8 @@ bool Parser::expect(TokenKind k, const char *what)
         advance();
         return true;
     }
+    if (tooDeep_)
+        return false; // unwinding after the depth limit; further errors are noise
     std::string msg = "expected ";
     if (what)
         msg += what;
@@ -1035,8 +1037,14 @@ bool Parser::startsType(const Token &t) const
 
 TypeExpr *Parser::parseType()
 {
+    NestingGuard guard(*this);
     auto *te = ctx_.create<TypeExpr>();
     te->range.begin = cur().range.begin;
+    if (nesting_ > kMaxNesting)
+    {
+        reportTooDeep();
+        return te; // defaults to the unit type
+    }
 
     if (match(TokenKind::KwConst))
     {
@@ -1146,8 +1154,30 @@ bool Parser::isBlockLikeExpr(const Expr *e)
            e->kind == ExprKind::Loop || e->kind == ExprKind::Match;
 }
 
+void Parser::reportTooDeep()
+{
+    if (!tooDeep_)
+    {
+        diags_.error(DiagID::NestingTooDeep, cur().range, "expression or type is nested too deeply");
+        tooDeep_ = true;
+    }
+    pos_ = tokens_.size() - 1; // skip to end of file
+}
+
+Expr *Parser::tooDeepExpr()
+{
+    reportTooDeep();
+    auto *e = ctx_.create<Expr>();
+    e->kind = ExprKind::IntLit;
+    e->range = cur().range;
+    return e;
+}
+
 Expr *Parser::parseBlockExpr()
 {
+    NestingGuard guard(*this);
+    if (nesting_ > kMaxNesting)
+        return tooDeepExpr();
     auto *blk = ctx_.create<Expr>();
     blk->kind = ExprKind::Block;
     blk->range.begin = cur().range.begin;
@@ -1373,6 +1403,9 @@ Expr *Parser::parseExpr(bool allowStructInit)
 
 Expr *Parser::parseAssignExpr(bool allowStructInit)
 {
+    NestingGuard guard(*this);
+    if (nesting_ > kMaxNesting)
+        return tooDeepExpr();
     Expr *lhs = parseBinaryExpr(0, allowStructInit);
     if (!lhs)
         return nullptr;
@@ -1397,11 +1430,17 @@ Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit)
     if (!lhs)
         return nullptr;
 
+    unsigned chain = 0;
     while (true)
     {
         int prec = binaryPrecedence(cur().kind);
         if (prec < minPrec)
             break;
+        if (++chain > kMaxOperatorChain)
+        {
+            reportTooDeep();
+            break;
+        }
 
         Token op = advance();
         int nextMinPrec = prec + 1;
@@ -1427,8 +1466,14 @@ Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit)
 Expr *Parser::parseCastExpr(bool allowStructInit)
 {
     Expr *e = parseUnaryExpr(allowStructInit);
+    unsigned chain = 0;
     while (e && match(TokenKind::KwAs))
     {
+        if (++chain > kMaxNesting)
+        {
+            reportTooDeep();
+            break;
+        }
         TypeExpr *target = parseType();
         auto *cast = ctx_.create<Expr>();
         cast->kind = ExprKind::Cast;
@@ -1442,6 +1487,9 @@ Expr *Parser::parseCastExpr(bool allowStructInit)
 
 Expr *Parser::parseUnaryExpr(bool allowStructInit)
 {
+    NestingGuard guard(*this);
+    if (nesting_ > kMaxNesting)
+        return tooDeepExpr();
     if (cur().isAny(TokenKind::Minus, TokenKind::Bang, TokenKind::Star, TokenKind::Amp))
     {
         Token op = advance();
@@ -1750,6 +1798,9 @@ Expr *Parser::parsePathOrStructExpr(bool allowStructInit)
 
 Expr *Parser::parseIfExpr()
 {
+    NestingGuard guard(*this);
+    if (nesting_ > kMaxNesting)
+        return tooDeepExpr();
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::If;
     e->range.begin = cur().range.begin;

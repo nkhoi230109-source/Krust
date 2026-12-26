@@ -155,11 +155,13 @@ int Driver::run(int argc, char **argv)
 
     std::vector<std::string> worklist = opts.inputFiles;
     std::unordered_set<std::string> seenKrustCanon;
+    std::unordered_set<std::string> importedSources;
 
     for (size_t i = 0; i < worklist.size(); ++i)
     {
         const std::string &inPath = worklist[i];
-        if (!isKrustSource(inPath))
+        // Anything named by 'import' is Krust source, whatever its extension.
+        if (!isKrustSource(inPath) && !importedSources.count(inPath))
         {
             if (opts.emit != EmitKind::Bin)
             {
@@ -211,6 +213,7 @@ int Driver::run(int argc, char **argv)
             {
                 if (!seenKrustCanon.count(imp))
                 {
+                    importedSources.insert(imp);
                     worklist.push_back(imp);
                 }
             }

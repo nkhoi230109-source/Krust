@@ -26,6 +26,19 @@ private:
     bool expect(TokenKind k, const char *what = nullptr);
     bool consumeClosingAngle(); // handles splitting '>>' into '>' '>' for nested generics
 
+    // Recursion guard: every later pass walks the tree recursively, so its depth has to be bounded.
+    static constexpr unsigned kMaxNesting = 10000;
+    static constexpr unsigned kMaxOperatorChain = 100000;
+    unsigned nesting_ = 0;
+    bool tooDeep_ = false;
+    struct NestingGuard {
+        explicit NestingGuard(Parser &p) : parser(p) { ++parser.nesting_; }
+        ~NestingGuard() { --parser.nesting_; }
+        Parser &parser;
+    };
+    void reportTooDeep();
+    Expr *tooDeepExpr();
+
     // Error recovery
     void synchronizeItem();
     void synchronizeStmt();
