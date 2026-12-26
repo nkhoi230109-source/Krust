@@ -166,6 +166,13 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 | `E0343` | `GenericDepthExceeded` | Monomorphization recursion depth exceeded limit (64). |
 | `E0344` | `InvalidOffsetOf` | `offsetof` applied to a non-struct/non-union type. |
 | `E0345` | `ExpectedMutablePtr` | Variadic intrinsic expected mutable `*va_list`. |
+| `E0346` | `LiteralOutOfRange` | Integer literal does not fit its type. |
+| `E0347` | `ArrayByValueInCAbi` | Array passed or returned by value in an `extern "C"` signature. |
+| `E0348` | `MisalignedFieldRef` | `&` applied to an under-aligned field of a packed record. |
+| `E0349` | `ConstIndexOutOfBounds` | Constant index outside a named array. |
+| `E0219` | `DuplicateParameter` | Two parameters share a name. |
+| `E0220` | `ConflictingDeclaration` | Extern declarations of one name disagree. |
+| `E0120` | `NestingTooDeep` | Expression or type nested beyond the compiler's limit. |
 
 ### CodeGen & Driver Errors (`E05xx`)
 
@@ -177,3 +184,4 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 | `E0504` | `LinkFailed` | System linker (`clang`/`cc`/`gcc`) not found or exited non-zero. |
 | `E0505` | `DriverInvalidArg` | Unknown CLI flag or missing argument value. |
 | `E0506` | `DriverNoInput` | No input files provided. |
+| `E0507` | `UnsupportedTargetAbi` | By-value aggregate in the C ABI on a non-x86_64 target. |
