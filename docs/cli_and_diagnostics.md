@@ -69,7 +69,7 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 
 | Code | Name | Cause |
 | :--- | :--- | :--- |
-| `E0001` | `InvalidChar` | Unexpected character (e.g., lone `#` outside `#[...]`). |
+| `E0001` | `InvalidChar` | Unexpected character (e.g., lone `#` outside `#[...]`, or `r#` not followed by an identifier start). |
 | `E0002` | `UnterminatedComment` | Block comment `/* ...` not closed before EOF (supports nesting). |
 | `E0003` | `UnterminatedString` | String or C-string literal missing closing `"`. |
 | `E0004` | `UnterminatedByteLit` | Byte literal missing closing `'`. |
@@ -100,19 +100,19 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 | :--- | :--- | :--- |
 | `E0201` | `FileNotFound` | Input or `import` file could not be opened. |
 | `E0202` | `ImportCycle` | Circular `import` dependency detected. |
-| `E0203` | `DuplicateDeclaration` | Redefined top-level type, function, static, or const. |
+| `E0203` | `DuplicateDeclaration` | Redefined top-level type, function, static, or const (opaque forward declarations may repeat and merge with one concrete definition of the same kind). |
 | `E0204` | `UndefinedSymbol` | Reference to undeclared identifier or path. |
 | `E0205` | `UndefinedType` | Reference to unknown type. |
 | `E0206` | `TypeAliasCycle` | Cyclic `type` alias chain. |
 | `E0207` | `RecursiveType` | Value-recursive struct/union with infinite size. Use a pointer. |
 | `E0208` | `ImplOnNonStruct` | `impl` block applied to a `union`, `enum`, or primitive (structs only). |
-| `E0209` | `DuplicateField` | Duplicate field in declaration or initializer. |
+| `E0209` | `DuplicateField` | Duplicate field in declaration (including flattened anonymous nested records) or initializer. |
 | `E0210` | `DuplicateVariant` | Duplicate variant name in `enum`. |
 | `E0211` | `DuplicateMethod` | Duplicate method name on a `struct`. |
 | `E0212` | `InvalidAttrTarget` | Attribute placed on an unsupported declaration kind. |
 | `E0213` | `InvalidAlignValue` | `#[align(N)]` argument missing or not a power of 2. |
 | `E0214` | `InvalidPackedValue` | `#[packed(N)]` argument not a power of 2. |
-| `E0215` | `VoidValueDisallowed` | `void` used as a value, dereferenced, indexed, or queried via `sizeof`. Use `*void` or `()`. |
+| `E0215` | `VoidValueDisallowed` | `void` or opaque `struct`/`union` used by value, dereferenced, indexed, initialized, field-accessed, or queried via `sizeof`/`alignof`. Use `*T` or `()`. |
 | `E0216` | `EmptyUnion` | `union` declared with zero fields. |
 | `E0217` | `InvalidExportName` | `#[export_name = "..."]` missing a non-empty string. |
 | `E0218` | `MissingMainOrEntry` | Reserved for missing entry-point diagnostics. |
@@ -135,16 +135,16 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 | `E0312` | `MethodReceiverMismatch` | Receiver mismatch (e.g., calling `self` method via `->` or `*self` method via `.`). |
 | `E0313` | `CannotModifyConstPtr` | Attempted write or `*self` call through a `const *T` pointer. |
 | `E0314` | `CannotDerefNonPtr` | Unary `*` applied to non-pointer. |
-| `E0315` | `CannotOffsetVoidPtr` | `.offset(...)` called on `*void` / `const *void`. Cast to `*u8` or typed pointer first. |
+| `E0315` | `CannotOffsetVoidPtr` | `.offset(...)` called on `*void`, `const *void`, or a pointer to an opaque struct/union. Cast to `*u8` or a sized typed pointer first. |
 | `E0316` | `InvalidAddressOf` | `&` applied to a non-lvalue temporary. |
 | `E0317` | `NotAssignable` | Assignment target is not an lvalue. |
 | `E0318` | `InvalidCast` | Unsupported `as` cast. |
-| `E0319` | `InvalidBinaryOp` | Binary operator invalid for operand types. |
+| `E0319` | `InvalidBinaryOp` | Binary or compound-assignment operator invalid for operand types (e.g., `bool += bool`, `f64 &= f64`). |
 | `E0320` | `InvalidUnaryOp` | Unary operator invalid for operand type. |
 | `E0321` | `InvalidIndexTarget` | Indexing applied to non-array/non-pointer. |
 | `E0322` | `MissingStructField` | Struct initializer omitted a required field. |
 | `E0323` | `UnknownStructField` | Unknown field in struct/union initializer. |
-| `E0324` | `UnionInitRequiresOneField` | Union initializer must specify exactly one field. |
+| `E0324` | `UnionInitRequiresOneField` | Union or anonymous nested union initializer must specify exactly one active variant. |
 | `E0325` | `UninitializedLetWithoutType` | `let x;` has neither a type annotation nor an initializer. |
 | `E0326` | `BreakOutsideLoop` | `break` used outside `while`/`loop`. |
 | `E0327` | `ContinueOutsideLoop` | `continue` used outside `while`/`loop`. |
@@ -153,12 +153,12 @@ Non-Krust inputs (such as `.o`, `.a`, `.so`) are accepted when linking (`--emit=
 | `E0330` | `EnumValueOverflow` | Enum discriminant overflows its underlying integer type. |
 | `E0331` | `ArrayLengthNegativeOrZero` | Array length or repeat count ≤ 0, or empty array literal. |
 | `E0332` | `InvalidVaIntrinsic` | Misused `va_start`/`va_arg`/`va_copy`/`va_end`. |
-| `W0333` | `VaArgTypePromotedWarning` | `va_arg::<T>` requested a narrow type (`bool`/`i8`/`u8`/`i16`/`u16`/`f32`) subject to C default promotion. |
+| `W0333` | `VaArgTypePromotedWarning` | `va_arg::<T>` requested a narrow type (`bool`/`i8`/`u8`/`i16`/`u16`/`f32`) or narrow-underlying-type enum subject to C default promotion. |
 | `E0334` | `MissingReturnValue` | Bare `return;` in a non-unit function. |
-| `E0335` | `NonExhaustiveMatch` | `match` does not cover all enum/bool/integer cases (add missing arms or `_`). |
-| `E0336` | `DuplicateMatchArm` | Reserved for duplicate match arm diagnostics. |
+| `E0335` | `NonExhaustiveMatch` | `match` does not cover all enum/bool/integer cases (including unsuffixed integer literals; add missing arms or `_`). |
+| `E0336` | `DuplicateMatchArm` | Duplicate match arm for the same enum variant. |
 | `E0337` | `InvalidMatchPattern` | Pattern type does not match scrutinee type. |
-| `W0338` | `UnreachablePatternWarning` | Match arm appears after a wildcard `_` arm. |
+| `W0338` | `UnreachablePatternWarning` | Match arm appears after a wildcard `_` arm, or range pattern is empty (e.g., `10..5`). |
 | `E0339` | `NotAStructOrUnion` | Field access on a non-aggregate type. |
 | `W0340` | `UnknownAbiWarning` | Unsupported ABI string; treated as `"C"`. |
 | `W0341` | `UnusedLocalWarning` | Reserved for unused local variable warnings. |

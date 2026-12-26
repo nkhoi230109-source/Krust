@@ -1,0 +1,221 @@
+// C_HELPER: c_helpers/p0_ffi_helper.c
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: ok
+
+#[link("c")]
+extern "C" {
+    fn puts(s: const *u8) -> i32;
+    fn printf(fmt: const *u8, ...) -> i32;
+    fn c_ctx_create(val: i64) -> *OpaqueCtx;
+    fn c_ctx_get(c: const *OpaqueCtx) -> i64;
+    fn c_ctx_destroy(c: *OpaqueCtx);
+    fn c_p0_anon_sum_lohi(t: P0AnonTest) -> i32;
+    fn c_p0_raw_field_sum(r: P0RawField) -> i32;
+    fn c_p0_layout_check() -> usize;
+}
+
+// 1. Opaque structs/unions + forward declaration merged with concrete definition
+struct OpaqueCtx;
+struct OpaqueCtx; // redundant forward decl allowed
+union OpaqueUnion;
+
+struct FwdMerged;
+struct FwdMerged {
+    x: i32,
+    y: i32,
+}
+
+impl OpaqueCtx {
+    fn read(*self) -> i64 { c_ctx_get(self) }
+    fn destroy(*self) { c_ctx_destroy(self); }
+}
+
+// 2. Anonymous structs and unions (nested + generic + packed)
+#[repr(C)]
+struct P0AnonTest {
+    tag: u8,
+    union {
+        i: i32,
+        d: f64,
+        struct {
+            lo: u16,
+            hi: u16,
+        }
+    }
+}
+
+#[repr(C)]
+#[packed]
+struct P0PackedAnon {
+    a: u8,
+    struct {
+        x: u8,
+        y: u32,
+    }
+}
+
+#[repr(C)]
+#[packed]
+struct P0PackedAnonInner {
+    a: u8,
+    #[packed]
+    struct {
+        x: u8,
+        y: u32,
+    }
+}
+
+struct GenAnon<T> {
+    tag: u8,
+    union {
+        val: T,
+        bits: u64,
+    }
+}
+
+// 3. Field-level #[align(N)] and #[packed]
+#[repr(C)]
+struct P0FieldAlign {
+    a: u8,
+    #[align(16)]
+    b: u32,
+    c: u8,
+}
+
+#[repr(C)]
+#[packed]
+struct P0PackedWithFieldAlign {
+    a: u8,
+    #[align(8)]
+    b: u32,
+    c: u8,
+}
+
+#[repr(C)]
+struct P0FieldPacked {
+    a: u8,
+    #[packed]
+    b: u64,
+    c: u32,
+}
+
+#[repr(C)]
+union P0UnionFieldAlign {
+    a: u8,
+    #[align(16)]
+    b: u32,
+}
+
+// 4. Raw identifiers (r#type, r#match, ...)
+#[repr(C)]
+struct P0RawField {
+    r#type: i32,
+    r#match: i32,
+}
+
+// 5. Nullable function pointers + direct field calls (obj.cb(...) / ptr->cb(...))
+type BinaryOp = extern "C" fn(i32, i32) -> i32;
+
+static g_cb: BinaryOp = null;
+
+extern "C" fn add_cb(a: i32, b: i32) -> i32 { a + b }
+
+struct VTable {
+    op: BinaryOp,
+    union {
+        alt_op: BinaryOp,
+        raw: usize,
+    }
+}
+
+fn fail(msg: const *u8) -> i32 {
+    printf(c"FAIL: %s\n", msg);
+    1
+}
+
+fn main() -> i32 {
+    // Verify C layout parity
+    let lc = c_p0_layout_check();
+    if lc != 0usize {
+        printf(c"FAIL: c_p0_layout_check=%zu\n", lc);
+        return 1;
+    }
+
+    // Opaque handle + *self method
+    let ctx = c_ctx_create(777i64);
+    if ctx == null { return fail(c"opaque create"); }
+    if ctx->read() != 777i64 { return fail(c"opaque read"); }
+    ctx->destroy();
+    let unused_u: *OpaqueUnion = null;
+    if unused_u != null { return fail(c"opaque union null"); }
+
+    // Forward-declared then defined struct
+    let fm = FwdMerged { x: 10, y: 32 };
+    if fm.x + fm.y != 42 { return fail(c"forward merged"); }
+
+    // Anonymous struct/union layout, init, access, offsetof
+    if sizeof(P0AnonTest) != 16usize || alignof(P0AnonTest) != 8usize { return fail(c"P0AnonTest size/align"); }
+    if offsetof(P0AnonTest, i) != 8usize || offsetof(P0AnonTest, hi) != 10usize { return fail(c"P0AnonTest offsetof"); }
+    if sizeof(P0PackedAnon) != 9usize || offsetof(P0PackedAnon, y) != 5usize { return fail(c"P0PackedAnon"); }
+    if sizeof(P0PackedAnonInner) != 6usize || offsetof(P0PackedAnonInner, y) != 2usize { return fail(c"P0PackedAnonInner"); }
+
+    let at = P0AnonTest { tag: 1u8, lo: 100u16, hi: 200u16 };
+    if at.lo != 100u16 || at.hi != 200u16 { return fail(c"anon read"); }
+    if c_p0_anon_sum_lohi(at) != 301 { return fail(c"anon C ABI pass"); }
+    at.i = 0x12345678;
+    if at.i != 0x12345678 { return fail(c"anon union write"); }
+
+    // Generic anonymous union
+    let ga = GenAnon::<f64> { tag: 2u8, val: 3.5 };
+    if ga.val != 3.5 { return fail(c"generic anon union"); }
+
+    // Packed anonymous field unaligned access
+    let pa = P0PackedAnon { a: 5u8, x: 6u8, y: 987654u32 };
+    if pa.y != 987654u32 { return fail(c"packed anon read"); }
+
+    // Field #[align(N)] and #[packed]
+    if sizeof(P0FieldAlign) != 32usize || alignof(P0FieldAlign) != 16usize { return fail(c"FieldAlign size/align"); }
+    if offsetof(P0FieldAlign, b) != 16usize || offsetof(P0FieldAlign, c) != 20usize { return fail(c"FieldAlign off"); }
+    if sizeof(P0PackedWithFieldAlign) != 16usize || alignof(P0PackedWithFieldAlign) != 8usize {
+        return fail(c"PackedWithFieldAlign size/align");
+    }
+    if offsetof(P0PackedWithFieldAlign, b) != 8usize || offsetof(P0PackedWithFieldAlign, c) != 12usize {
+        return fail(c"PackedWithFieldAlign off");
+    }
+    if sizeof(P0FieldPacked) != 16usize || alignof(P0FieldPacked) != 4usize { return fail(c"FieldPacked size/align"); }
+    if offsetof(P0FieldPacked, b) != 1usize || offsetof(P0FieldPacked, c) != 12usize { return fail(c"FieldPacked off"); }
+    if sizeof(P0UnionFieldAlign) != 16usize || alignof(P0UnionFieldAlign) != 16usize {
+        return fail(c"UnionFieldAlign size/align");
+    }
+    let fp = P0FieldPacked { a: 1u8, b: 0x0102030405060708u64, c: 9u32 };
+    if fp.b != 0x0102030405060708u64 { return fail(c"FieldPacked unaligned read"); }
+
+    // Raw identifiers
+    let r#let = 11;
+    let rf = P0RawField { r#type: 20, r#match: r#let };
+    if rf.r#type + rf.r#match != 31 { return fail(c"raw ident local"); }
+    if c_p0_raw_field_sum(rf) != 31 { return fail(c"raw ident C ABI"); }
+    if offsetof(P0RawField, r#match) != 4usize { return fail(c"raw ident offsetof"); }
+
+    // Nullable function pointers
+    if g_cb != null { return fail(c"static fnptr null"); }
+    g_cb = add_cb;
+    if g_cb == null || null == g_cb { return fail(c"fnptr null cmp"); }
+    if g_cb(19, 23) != 42 { return fail(c"static fnptr call"); }
+
+    let local_cb: BinaryOp = null;
+    if local_cb != null { return fail(c"local fnptr null"); }
+    local_cb = add_cb;
+    if local_cb(3, 4) != 7 { return fail(c"local fnptr call"); }
+
+    // Direct function-pointer field call (including const pointer & anonymous union field)
+    let vt = VTable { op: add_cb, alt_op: add_cb };
+    if vt.op(10, 5) != 15 { return fail(c"vt.op"); }
+    if vt.alt_op(20, 5) != 25 { return fail(c"vt.alt_op"); }
+    let cvtp: const *VTable = &vt;
+    if cvtp->op(7, 8) != 15 { return fail(c"cvtp->op"); }
+    if cvtp->alt_op(9, 10) != 19 { return fail(c"cvtp->alt_op"); }
+
+    puts(c"ok");
+    0
+}

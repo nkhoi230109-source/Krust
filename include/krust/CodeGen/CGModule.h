@@ -98,6 +98,8 @@ private:
                            uint64_t overrideAlign = 0);
     void storeTyped(llvm::Value *val, llvm::Value *ptr, TypePtr ty, uint64_t overrideAlign = 0);
     llvm::Value *fieldGEP(llvm::Value *basePtr, TypePtr aggTy, uint32_t fieldIdx);
+    llvm::Value *fieldGEPPath(llvm::Value *basePtr, TypePtr aggTy, uint32_t fieldIdx,
+                              const std::vector<uint32_t> &path);
 
     bool blockTerminated() const {
         return builder_.GetInsertBlock() && builder_.GetInsertBlock()->hasTerminator();

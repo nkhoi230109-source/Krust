@@ -14,7 +14,7 @@ This guide walks you through building `krustc`, compiling your first Krust progr
 | LLVM dev package | LLVM 23.1.8 | IR verification, optimization (`PassBuilder`), and native codegen |
 | `clang` or `cc` | System default | Linking native executables and compiling C interop helpers |
 | Python 3 | Python 3.x | Running E2E, diagnostics, LLVM IR, and example smoke suites |
-| SDL3 *(optional)* | SDL 3.4.22 | Building `examples/snake.kr`, `examples/tetris.kr`, and `tests/e2e/sdl3_abi_layout.kr` |
+| SDL3 *(optional)* | SDL 3.4.22 | Building `examples/snake.kr`, `examples/tetris.kr`, `examples/pong.kr`, `examples/breakout.kr`, and `tests/e2e/sdl3_abi_layout.kr` |
 
 Verify LLVM is discoverable:
 
@@ -61,11 +61,11 @@ The resulting compiler binary lives at `./build/krustc`.
 
 | CTest Suite | What It Verifies |
 | :--- | :--- |
-| `unit_tests` | C++ unit tests for `Lexer`, `Parser`, `LayoutCalculator`, `Sema`, `TypeUnifier`, `ConstEval`, `TargetABI`, and LLVM IR verification/optimization. |
-| `e2e_tests` | Compiles and runs programs at both `-O0` and `-O2`, including C ABI interop, variadic `va_arg`, generics, multi-file `import`, all `libstd/` bindings, and ABI layout checks (`48/48` glibc + `21/21` SDL3). |
-| `diagnostic_tests` | Verifies negative/warning cases emit expected codes (`E0108`, `E0207`, `E0208`, `E0306`, `E0310`–`E0315`, `E0324`, `E0325`, `E0335`, `W0333`). |
-| `llvm_ir_tests` | Inspects emitted LLVM IR for linkage/TLS attributes, deterministic monomorphization mangling, and SysV `va_list` intrinsics. |
-| `examples_smoke` | Compiles and runs every `.kr` file in `examples/` (running `snake.kr` and `tetris.kr` headlessly with `SDL_VIDEODRIVER=dummy --frames 8`). |
+| `unit_tests` | 23 C++ unit tests for `Lexer`, `Parser`, `LayoutCalculator`, `Sema`, `TypeUnifier`, `ConstEval`, `TargetABI` (SysV + Win64), and LLVM IR verification/optimization. |
+| `e2e_tests` | 30 checks (15 programs × `-O0` / `-O2`) covering C ABI interop, SysV ABI stress tests, P0 FFI features (opaque records, raw identifiers, nullable `FnPtr`, anonymous nested records, field alignment, direct field calls), variadic `va_arg`, generics, multi-file `import`, all `libstd/` bindings, and ABI layout checks (`48/48` glibc + `21/21` SDL3). |
+| `diagnostic_tests` | 25 negative/warning tests verifying expected codes (`E0108`, `E0207`–`E0209`, `E0215`, `E0301`, `E0306`, `E0310`–`E0315`, `E0319`, `E0322`, `E0324`, `E0325`, `E0335`, `E0336`, `W0333`). |
+| `llvm_ir_tests` | 5 IR checks verifying linkage/TLS attributes, deterministic monomorphization mangling, opaque declarations, `switch` lowering & array repeat loops, and SysV `va_list` intrinsics. |
+| `examples_smoke` | Compiles and runs all 7 `.kr` files in `examples/` (running `snake.kr`, `tetris.kr`, `pong.kr`, and `breakout.kr` headlessly with `SDL_VIDEODRIVER=dummy --frames 8`). |
 
 ---
 
@@ -204,6 +204,8 @@ You can pass extra linker flags using `-l<lib>`, `-L<dir>`, and `-Wl,<arg>`. For
 # SDL3 games (auto-links libSDL3)
 ./build/krustc examples/snake.kr -O2 -o snake && ./snake
 ./build/krustc examples/tetris.kr -O2 -o tetris && ./tetris
+./build/krustc examples/pong.kr -O2 -o pong && ./pong
+./build/krustc examples/breakout.kr -O2 -o breakout && ./breakout
 ```
 
 ### Game Controls
@@ -223,6 +225,14 @@ You can pass extra linker flags using `-l<lib>`, `-L<dir>`, and `-Wl,<arg>`. For
   - `P` — Pause / Resume
   - `R` / `Enter` — Restart
   - `Q` / `Esc` — Quit
+  - `--frames N` — Run `N` frames and exit
+- **Pong (`examples/pong.kr`)**:
+  - `W` / `S` — Left paddle; `Up` / `Down` — Right paddle
+  - `P` — Pause / Resume; `R` / `Enter` / `Space` — Restart on game over; `Q` / `Esc` — Quit
+  - `--frames N` — Run `N` frames and exit
+- **Breakout (`examples/breakout.kr`)**:
+  - `Left` / `Right` or `A` / `D` — Move paddle
+  - `P` — Pause / Resume; `R` / `Enter` / `Space` — Restart; `Q` / `Esc` — Quit
   - `--frames N` — Run `N` frames and exit
 
 ---

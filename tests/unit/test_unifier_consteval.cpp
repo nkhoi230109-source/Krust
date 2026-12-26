@@ -1,14 +1,15 @@
-#include "test_harness.h"
 #include "krust/AST/ASTContext.h"
 #include "krust/Basic/TargetInfo.h"
 #include "krust/Lex/Lexer.h"
 #include "krust/Parse/Parser.h"
 #include "krust/Sema/Sema.h"
 #include "krust/Sema/TypeUnifier.h"
+#include "test_harness.h"
 
 using namespace krust;
 
-KTEST(unifier_local_int_and_const_ptr_coercion) {
+KTEST(unifier_local_int_and_const_ptr_coercion)
+{
     auto target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     TypeContext tc(target);
     TypeUnifier u(tc);
@@ -26,7 +27,8 @@ KTEST(unifier_local_int_and_const_ptr_coercion) {
     KASSERT(!u.unifyAssignable(cp, mp));
 }
 
-KTEST(unifier_occurs_check) {
+KTEST(unifier_occurs_check)
+{
     auto target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     TypeContext tc(target);
     TypeUnifier u(tc);
@@ -35,7 +37,8 @@ KTEST(unifier_occurs_check) {
     KASSERT(!u.unify(a, pa));
 }
 
-KTEST(consteval_enum_autoincrement_and_sizeof) {
+KTEST(consteval_enum_autoincrement_and_sizeof)
+{
     SourceManager sm;
     auto target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     DiagnosticsEngine diags(sm, std::make_unique<StoredDiagnosticConsumer>());
@@ -66,4 +69,5 @@ KTEST(consteval_enum_autoincrement_and_sizeof) {
     KASSERT_EQ(static_cast<uint64_t>(tu->decls[4]->constDecl->resolvedIntVal), 8ULL);
 }
 
-void registerUnifierConstEvalTests() {}
+void registerUnifierConstEvalTests()
+{}

@@ -78,6 +78,9 @@ private:
     void resolveTypeAlias(TypeAliasDecl *ta);
     void resolveEnumDecl(EnumDecl *ed);
     void resolveAggregateHeaders(TranslationUnit *tu);
+    void resolveRecordFields(std::vector<FieldDecl> &fields, const std::string &ownerName,
+                             bool isStruct, const std::vector<GenericParam> &genericParams,
+                             std::unordered_set<std::string> &seenNames);
     void resolveStaticAndConstHeaders(TranslationUnit *tu);
     void resolveFnAndImplHeaders(TranslationUnit *tu);
     void computeLayoutsAndConsts(TranslationUnit *tu);
@@ -140,6 +143,8 @@ private:
     void checkMatchExhaustiveness(const Expr *matchExpr, TypePtr scrutTy);
 
     bool isExplicitCastValid(TypePtr from, TypePtr to) const;
+    TypePtr lookupFieldPath(TypePtr aggTy, const std::string &name,
+                            std::vector<uint32_t> &outPath, bool &found) const;
     TypePtr lookupFieldType(TypePtr aggTy, const std::string &name, uint32_t &outIdx,
                             bool &found) const;
 

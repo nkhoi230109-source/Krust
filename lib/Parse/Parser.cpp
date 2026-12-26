@@ -1,61 +1,78 @@
 #include "krust/Parse/Parser.h"
 
-namespace krust {
+namespace krust
+{
 
 Parser::Parser(std::vector<Token> tokens, FileID fileID, ASTContext &ctx, DiagnosticsEngine &diags)
-    : tokens_(std::move(tokens)), fileID_(fileID), ctx_(ctx), diags_(diags) {
-    if (tokens_.empty() || tokens_.back().kind != TokenKind::Eof) {
+    : tokens_(std::move(tokens)), fileID_(fileID), ctx_(ctx), diags_(diags)
+{
+    if (tokens_.empty() || tokens_.back().kind != TokenKind::Eof)
+    {
         Token eof;
         eof.kind = TokenKind::Eof;
         tokens_.push_back(eof);
     }
 }
 
-const Token &Parser::cur() const {
+const Token &Parser::cur() const
+{
     return pos_ < tokens_.size() ? tokens_[pos_] : tokens_.back();
 }
 
-const Token &Parser::peek(size_t ahead) const {
+const Token &Parser::peek(size_t ahead) const
+{
     size_t idx = pos_ + ahead;
     return idx < tokens_.size() ? tokens_[idx] : tokens_.back();
 }
 
-const Token &Parser::advance() {
-    if (pos_ < tokens_.size() - 1) return tokens_[pos_++];
+const Token &Parser::advance()
+{
+    if (pos_ < tokens_.size() - 1)
+        return tokens_[pos_++];
     return tokens_.back();
 }
 
-bool Parser::atEnd() const {
+bool Parser::atEnd() const
+{
     return cur().kind == TokenKind::Eof;
 }
 
-bool Parser::match(TokenKind k) {
-    if (check(k)) {
+bool Parser::match(TokenKind k)
+{
+    if (check(k))
+    {
         advance();
         return true;
     }
     return false;
 }
 
-bool Parser::expect(TokenKind k, const char *what) {
-    if (check(k)) {
+bool Parser::expect(TokenKind k, const char *what)
+{
+    if (check(k))
+    {
         advance();
         return true;
     }
     std::string msg = "expected ";
-    if (what) msg += what;
-    else msg += "'" + std::string(tokenKindName(k)) + "'";
+    if (what)
+        msg += what;
+    else
+        msg += "'" + std::string(tokenKindName(k)) + "'";
     msg += ", found '" + std::string(cur().spelling.empty() ? tokenKindName(cur().kind) : cur().spelling) + "'";
     diags_.error(DiagID::ExpectedToken, cur().range, std::move(msg));
     return false;
 }
 
-bool Parser::consumeClosingAngle() {
-    if (check(TokenKind::Gt)) {
+bool Parser::consumeClosingAngle()
+{
+    if (check(TokenKind::Gt))
+    {
         advance();
         return true;
     }
-    if (check(TokenKind::Shr)) {
+    if (check(TokenKind::Shr))
+    {
         // Split '>>' into '>' and '>' in-place
         Token &t = tokens_[pos_];
         t.kind = TokenKind::Gt;
@@ -63,14 +80,16 @@ bool Parser::consumeClosingAngle() {
         t.spelling = ">";
         return true;
     }
-    if (check(TokenKind::GtEq)) {
+    if (check(TokenKind::GtEq))
+    {
         Token &t = tokens_[pos_];
         t.kind = TokenKind::Eq;
         t.range.begin.offset += 1;
         t.spelling = "=";
         return true;
     }
-    if (check(TokenKind::ShrEq)) {
+    if (check(TokenKind::ShrEq))
+    {
         Token &t = tokens_[pos_];
         t.kind = TokenKind::GtEq;
         t.range.begin.offset += 1;
@@ -81,53 +100,60 @@ bool Parser::consumeClosingAngle() {
     return false;
 }
 
-void Parser::synchronizeItem() {
-    while (!atEnd()) {
-        switch (cur().kind) {
-            case TokenKind::HashLBrack:
-            case TokenKind::KwImport:
-            case TokenKind::KwStruct:
-            case TokenKind::KwUnion:
-            case TokenKind::KwEnum:
-            case TokenKind::KwType:
-            case TokenKind::KwConst:
-            case TokenKind::KwStatic:
-            case TokenKind::KwImpl:
-            case TokenKind::KwExtern:
-            case TokenKind::KwFn:
-                return;
-            case TokenKind::RBrace:
-            case TokenKind::Semi:
-                advance();
-                return;
-            default:
-                advance();
-                break;
+void Parser::synchronizeItem()
+{
+    while (!atEnd())
+    {
+        switch (cur().kind)
+        {
+        case TokenKind::HashLBrack:
+        case TokenKind::KwImport:
+        case TokenKind::KwStruct:
+        case TokenKind::KwUnion:
+        case TokenKind::KwEnum:
+        case TokenKind::KwType:
+        case TokenKind::KwConst:
+        case TokenKind::KwStatic:
+        case TokenKind::KwImpl:
+        case TokenKind::KwExtern:
+        case TokenKind::KwFn:
+            return;
+        case TokenKind::RBrace:
+        case TokenKind::Semi:
+            advance();
+            return;
+        default:
+            advance();
+            break;
         }
     }
 }
 
-void Parser::synchronizeStmt() {
-    while (!atEnd()) {
-        if (cur().kind == TokenKind::Semi) {
+void Parser::synchronizeStmt()
+{
+    while (!atEnd())
+    {
+        if (cur().kind == TokenKind::Semi)
+        {
             advance();
             return;
         }
-        switch (cur().kind) {
-            case TokenKind::RBrace:
-            case TokenKind::KwLet:
-            case TokenKind::KwReturn:
-            case TokenKind::KwBreak:
-            case TokenKind::KwContinue:
-            case TokenKind::KwIf:
-            case TokenKind::KwWhile:
-            case TokenKind::KwLoop:
-            case TokenKind::KwMatch:
-            case TokenKind::KwConst:
-                return;
-            default:
-                advance();
-                break;
+        switch (cur().kind)
+        {
+        case TokenKind::RBrace:
+        case TokenKind::KwLet:
+        case TokenKind::KwReturn:
+        case TokenKind::KwBreak:
+        case TokenKind::KwContinue:
+        case TokenKind::KwIf:
+        case TokenKind::KwWhile:
+        case TokenKind::KwLoop:
+        case TokenKind::KwMatch:
+        case TokenKind::KwConst:
+            return;
+        default:
+            advance();
+            break;
         }
     }
 }
@@ -136,66 +162,99 @@ void Parser::synchronizeStmt() {
 // Attributes
 // ---------------------------------------------------------------------------
 
-Attribute Parser::parseOneAttribute() {
+Attribute Parser::parseOneAttribute()
+{
     Attribute attr;
     attr.range.begin = cur().range.begin;
     expect(TokenKind::HashLBrack, "'#['");
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::InvalidAttribute, cur().range, "expected attribute name");
-    } else {
+    }
+    else
+    {
         attr.name = std::string(advance().spelling);
     }
 
-    if (match(TokenKind::Eq)) {
+    if (match(TokenKind::Eq))
+    {
         attr.hasEqValue = true;
-        if (check(TokenKind::StringLit)) {
+        if (check(TokenKind::StringLit))
+        {
             attr.eqIsString = true;
             attr.eqStrVal = advance().decodedString;
-        } else if (check(TokenKind::IntLit)) {
+        }
+        else if (check(TokenKind::IntLit))
+        {
             attr.eqIntVal = advance().intValue;
-        } else if (check(TokenKind::Ident)) {
+        }
+        else if (check(TokenKind::Ident))
+        {
             attr.eqIsString = true;
             attr.eqStrVal = std::string(advance().spelling);
-        } else {
+        }
+        else
+        {
             diags_.error(DiagID::InvalidAttribute, cur().range, "expected attribute value after '='");
         }
-    } else if (match(TokenKind::LParen)) {
-        while (!check(TokenKind::RParen) && !atEnd()) {
+    }
+    else if (match(TokenKind::LParen))
+    {
+        while (!check(TokenKind::RParen) && !atEnd())
+        {
             AttrArg arg;
-            if (check(TokenKind::StringLit)) {
+            if (check(TokenKind::StringLit))
+            {
                 arg.isString = true;
                 arg.strVal = advance().decodedString;
-            } else if (check(TokenKind::IntLit)) {
+            }
+            else if (check(TokenKind::IntLit))
+            {
                 arg.isInt = true;
                 arg.intVal = advance().intValue;
-            } else if (check(TokenKind::Ident)) {
+            }
+            else if (check(TokenKind::Ident))
+            {
                 arg.ident = std::string(advance().spelling);
-                if (match(TokenKind::LParen)) {
-                    while (!check(TokenKind::RParen) && !atEnd()) {
+                if (match(TokenKind::LParen))
+                {
+                    while (!check(TokenKind::RParen) && !atEnd())
+                    {
                         AttrArg nested;
-                        if (check(TokenKind::IntLit)) {
+                        if (check(TokenKind::IntLit))
+                        {
                             nested.isInt = true;
                             nested.intVal = advance().intValue;
-                        } else if (check(TokenKind::StringLit)) {
+                        }
+                        else if (check(TokenKind::StringLit))
+                        {
                             nested.isString = true;
                             nested.strVal = advance().decodedString;
-                        } else if (check(TokenKind::Ident)) {
+                        }
+                        else if (check(TokenKind::Ident))
+                        {
                             nested.ident = std::string(advance().spelling);
-                        } else {
+                        }
+                        else
+                        {
                             diags_.error(DiagID::InvalidAttribute, cur().range, "invalid nested attribute argument");
                             break;
                         }
                         arg.nested.push_back(std::move(nested));
-                        if (!match(TokenKind::Comma)) break;
+                        if (!match(TokenKind::Comma))
+                            break;
                     }
                     expect(TokenKind::RParen, "')'");
                 }
-            } else {
+            }
+            else
+            {
                 diags_.error(DiagID::InvalidAttribute, cur().range, "invalid attribute argument");
                 break;
             }
             attr.args.push_back(std::move(arg));
-            if (!match(TokenKind::Comma)) break;
+            if (!match(TokenKind::Comma))
+                break;
         }
         expect(TokenKind::RParen, "')'");
     }
@@ -205,9 +264,11 @@ Attribute Parser::parseOneAttribute() {
     return attr;
 }
 
-std::vector<Attribute> Parser::parseAttributes() {
+std::vector<Attribute> Parser::parseAttributes()
+{
     std::vector<Attribute> attrs;
-    while (check(TokenKind::HashLBrack)) {
+    while (check(TokenKind::HashLBrack))
+    {
         attrs.push_back(parseOneAttribute());
     }
     return attrs;
@@ -217,125 +278,139 @@ std::vector<Attribute> Parser::parseAttributes() {
 // Translation Unit & Items
 // ---------------------------------------------------------------------------
 
-TranslationUnit *Parser::parseTranslationUnit() {
+TranslationUnit *Parser::parseTranslationUnit()
+{
     auto *tu = ctx_.create<TranslationUnit>();
     tu->mainFileID = fileID_;
-    while (!atEnd()) {
+    while (!atEnd())
+    {
         Decl *d = parseItem();
-        if (d) tu->decls.push_back(d);
+        if (d)
+            tu->decls.push_back(d);
     }
     return tu;
 }
 
-AbiKind Parser::parseAbiSpec() {
+AbiKind Parser::parseAbiSpec()
+{
     expect(TokenKind::KwExtern, "'extern'");
-    if (!check(TokenKind::StringLit)) {
+    if (!check(TokenKind::StringLit))
+    {
         diags_.error(DiagID::InvalidAbi, cur().range, "expected ABI string literal (e.g. \"C\")");
         return AbiKind::C;
     }
     std::string abi = advance().decodedString;
-    if (abi == "C") return AbiKind::C;
-    diags_.warn(DiagID::UnknownAbiWarning, cur().range,
-                "unsupported ABI '" + abi + "'; treating as \"C\"");
+    if (abi == "C")
+        return AbiKind::C;
+    diags_.warn(DiagID::UnknownAbiWarning, cur().range, "unsupported ABI '" + abi + "'; treating as \"C\"");
     return AbiKind::C;
 }
 
-Decl *Parser::parseItem() {
+Decl *Parser::parseItem()
+{
     auto attrs = parseAttributes();
     auto *d = ctx_.create<Decl>();
     d->sourceFileID = fileID_;
     d->range.begin = cur().range.begin;
 
-    switch (cur().kind) {
-        case TokenKind::KwImport:
-            d->kind = DeclKind::Import;
-            d->importDecl = parseImportDecl(std::move(attrs));
-            d->range = d->importDecl->range;
+    switch (cur().kind)
+    {
+    case TokenKind::KwImport:
+        d->kind = DeclKind::Import;
+        d->importDecl = parseImportDecl(std::move(attrs));
+        d->range = d->importDecl->range;
+        return d;
+    case TokenKind::KwStruct:
+        d->kind = DeclKind::Struct;
+        d->structDecl = parseStructDecl(std::move(attrs));
+        d->range = d->structDecl->range;
+        return d;
+    case TokenKind::KwUnion:
+        d->kind = DeclKind::Union;
+        d->unionDecl = parseUnionDecl(std::move(attrs));
+        d->range = d->unionDecl->range;
+        return d;
+    case TokenKind::KwEnum:
+        d->kind = DeclKind::Enum;
+        d->enumDecl = parseEnumDecl(std::move(attrs));
+        d->range = d->enumDecl->range;
+        return d;
+    case TokenKind::KwType:
+        d->kind = DeclKind::TypeAlias;
+        d->typeAliasDecl = parseTypeAliasDecl(std::move(attrs));
+        d->range = d->typeAliasDecl->range;
+        return d;
+    case TokenKind::KwConst:
+        d->kind = DeclKind::Const;
+        d->constDecl = parseConstDecl(std::move(attrs));
+        d->range = d->constDecl->range;
+        return d;
+    case TokenKind::KwStatic:
+        d->kind = DeclKind::Static;
+        d->staticDecl = parseStaticDecl(std::move(attrs), false, AbiKind::Krust);
+        d->range = d->staticDecl->range;
+        return d;
+    case TokenKind::KwImpl:
+        d->kind = DeclKind::Impl;
+        d->implBlock = parseImplBlock(std::move(attrs));
+        d->range = d->implBlock->range;
+        return d;
+    case TokenKind::KwFn:
+        d->kind = DeclKind::Function;
+        d->fnDecl = parseFnDecl(std::move(attrs), AbiKind::Krust, false);
+        d->range = d->fnDecl->range;
+        return d;
+    case TokenKind::KwExtern: {
+        if (peek(1).kind == TokenKind::StringLit && peek(2).kind == TokenKind::LBrace)
+        {
+            d->kind = DeclKind::ExternBlock;
+            d->externBlock = parseExternBlock(std::move(attrs));
+            d->range = d->externBlock->range;
             return d;
-        case TokenKind::KwStruct:
-            d->kind = DeclKind::Struct;
-            d->structDecl = parseStructDecl(std::move(attrs));
-            d->range = d->structDecl->range;
-            return d;
-        case TokenKind::KwUnion:
-            d->kind = DeclKind::Union;
-            d->unionDecl = parseUnionDecl(std::move(attrs));
-            d->range = d->unionDecl->range;
-            return d;
-        case TokenKind::KwEnum:
-            d->kind = DeclKind::Enum;
-            d->enumDecl = parseEnumDecl(std::move(attrs));
-            d->range = d->enumDecl->range;
-            return d;
-        case TokenKind::KwType:
-            d->kind = DeclKind::TypeAlias;
-            d->typeAliasDecl = parseTypeAliasDecl(std::move(attrs));
-            d->range = d->typeAliasDecl->range;
-            return d;
-        case TokenKind::KwConst:
-            d->kind = DeclKind::Const;
-            d->constDecl = parseConstDecl(std::move(attrs));
-            d->range = d->constDecl->range;
-            return d;
-        case TokenKind::KwStatic:
-            d->kind = DeclKind::Static;
-            d->staticDecl = parseStaticDecl(std::move(attrs), false, AbiKind::Krust);
-            d->range = d->staticDecl->range;
-            return d;
-        case TokenKind::KwImpl:
-            d->kind = DeclKind::Impl;
-            d->implBlock = parseImplBlock(std::move(attrs));
-            d->range = d->implBlock->range;
-            return d;
-        case TokenKind::KwFn:
+        }
+        AbiKind abi = parseAbiSpec();
+        if (check(TokenKind::KwFn))
+        {
             d->kind = DeclKind::Function;
-            d->fnDecl = parseFnDecl(std::move(attrs), AbiKind::Krust, false);
+            d->fnDecl = parseFnDecl(std::move(attrs), abi, false);
             d->range = d->fnDecl->range;
             return d;
-        case TokenKind::KwExtern: {
-            if (peek(1).kind == TokenKind::StringLit && peek(2).kind == TokenKind::LBrace) {
-                d->kind = DeclKind::ExternBlock;
-                d->externBlock = parseExternBlock(std::move(attrs));
-                d->range = d->externBlock->range;
-                return d;
-            }
-            AbiKind abi = parseAbiSpec();
-            if (check(TokenKind::KwFn)) {
-                d->kind = DeclKind::Function;
-                d->fnDecl = parseFnDecl(std::move(attrs), abi, false);
-                d->range = d->fnDecl->range;
-                return d;
-            }
-            if (check(TokenKind::KwStatic)) {
-                d->kind = DeclKind::Static;
-                d->staticDecl = parseStaticDecl(std::move(attrs), true, abi);
-                d->range = d->staticDecl->range;
-                return d;
-            }
-            diags_.error(DiagID::ExpectedItem, cur().range, "expected 'fn', 'static', or '{' after extern ABI");
-            synchronizeItem();
-            return nullptr;
         }
-        default:
-            diags_.error(DiagID::ExpectedItem, cur().range,
-                         "expected top-level item, found '" +
-                             std::string(cur().spelling.empty() ? tokenKindName(cur().kind) : cur().spelling) + "'");
-            advance();
-            synchronizeItem();
-            return nullptr;
+        if (check(TokenKind::KwStatic))
+        {
+            d->kind = DeclKind::Static;
+            d->staticDecl = parseStaticDecl(std::move(attrs), true, abi);
+            d->range = d->staticDecl->range;
+            return d;
+        }
+        diags_.error(DiagID::ExpectedItem, cur().range, "expected 'fn', 'static', or '{' after extern ABI");
+        synchronizeItem();
+        return nullptr;
+    }
+    default:
+        diags_.error(DiagID::ExpectedItem, cur().range,
+                     "expected top-level item, found '" +
+                         std::string(cur().spelling.empty() ? tokenKindName(cur().kind) : cur().spelling) + "'");
+        advance();
+        synchronizeItem();
+        return nullptr;
     }
 }
 
-ImportDecl *Parser::parseImportDecl(std::vector<Attribute> attrs) {
+ImportDecl *Parser::parseImportDecl(std::vector<Attribute> attrs)
+{
     auto *imp = ctx_.create<ImportDecl>();
     imp->rawAttrs = std::move(attrs);
     imp->range.begin = cur().range.begin;
     expect(TokenKind::KwImport);
-    if (check(TokenKind::StringLit)) {
+    if (check(TokenKind::StringLit))
+    {
         Token t = advance();
         imp->path = t.decodedString;
         imp->pathRange = t.range;
-    } else {
+    }
+    else
+    {
         diags_.error(DiagID::ExpectedToken, cur().range, "expected string literal path after 'import'");
     }
     imp->range.end = cur().range.end;
@@ -343,15 +418,20 @@ ImportDecl *Parser::parseImportDecl(std::vector<Attribute> attrs) {
     return imp;
 }
 
-std::vector<GenericParam> Parser::parseGenericParams() {
+std::vector<GenericParam> Parser::parseGenericParams()
+{
     std::vector<GenericParam> params;
-    if (!match(TokenKind::Lt)) return params;
-    while (!check(TokenKind::Gt) && !check(TokenKind::Shr) && !atEnd()) {
+    if (!match(TokenKind::Lt))
+        return params;
+    while (!check(TokenKind::Gt) && !check(TokenKind::Shr) && !atEnd())
+    {
         GenericParam gp;
         gp.range.begin = cur().range.begin;
-        if (match(TokenKind::KwConst)) {
+        if (match(TokenKind::KwConst))
+        {
             gp.isConst = true;
-            if (!check(TokenKind::Ident)) {
+            if (!check(TokenKind::Ident))
+            {
                 diags_.error(DiagID::ExpectedIdent, cur().range, "expected const generic parameter name");
                 break;
             }
@@ -359,8 +439,11 @@ std::vector<GenericParam> Parser::parseGenericParams() {
             expect(TokenKind::Colon, "':'");
             gp.constType = parseType();
             gp.range.end = gp.constType ? gp.constType->range.end : cur().range.end;
-        } else {
-            if (!check(TokenKind::Ident)) {
+        }
+        else
+        {
+            if (!check(TokenKind::Ident))
+            {
                 diags_.error(DiagID::ExpectedIdent, cur().range, "expected generic type parameter name");
                 break;
             }
@@ -369,76 +452,114 @@ std::vector<GenericParam> Parser::parseGenericParams() {
             gp.range = t.range;
         }
         params.push_back(gp);
-        if (!match(TokenKind::Comma)) break;
+        if (!match(TokenKind::Comma))
+            break;
     }
     consumeClosingAngle();
     return params;
 }
 
-std::vector<GenericArg> Parser::parseGenericArgs(bool inTurbofish) {
+std::vector<GenericArg> Parser::parseGenericArgs(bool inTurbofish)
+{
     (void)inTurbofish;
     std::vector<GenericArg> args;
-    if (!match(TokenKind::Lt)) return args;
-    while (!check(TokenKind::Gt) && !check(TokenKind::Shr) &&
-           !check(TokenKind::GtEq) && !check(TokenKind::ShrEq) && !atEnd()) {
+    if (!match(TokenKind::Lt))
+        return args;
+    while (!check(TokenKind::Gt) && !check(TokenKind::Shr) && !check(TokenKind::GtEq) && !check(TokenKind::ShrEq) &&
+           !atEnd())
+    {
         GenericArg ga;
         ga.range.begin = cur().range.begin;
         // Const literal / unary '-' / '{ expr }' unambiguously starts a const generic arg
-        if (cur().isAny(TokenKind::IntLit, TokenKind::KwTrue, TokenKind::KwFalse,
-                        TokenKind::ByteLit, TokenKind::Minus, TokenKind::LBrace)) {
+        if (cur().isAny(TokenKind::IntLit, TokenKind::KwTrue, TokenKind::KwFalse, TokenKind::ByteLit, TokenKind::Minus,
+                        TokenKind::LBrace))
+        {
             ga.isConst = true;
-            if (check(TokenKind::LBrace)) {
+            if (check(TokenKind::LBrace))
+            {
                 ga.constExpr = parseBlockExpr();
-            } else {
+            }
+            else
+            {
                 // Parse a simple constant expression without consuming '>' or ','
                 ga.constExpr = parseUnaryExpr(false);
             }
             ga.range.end = ga.constExpr ? ga.constExpr->range.end : cur().range.end;
-        } else if (startsType(cur())) {
+        }
+        else if (startsType(cur()))
+        {
             ga.isConst = false;
             ga.typeArg = parseType();
             ga.range.end = ga.typeArg ? ga.typeArg->range.end : cur().range.end;
-        } else {
+        }
+        else
+        {
             diags_.error(DiagID::InvalidGenericArg, cur().range, "expected type or constant generic argument");
             break;
         }
         args.push_back(ga);
-        if (!match(TokenKind::Comma)) break;
+        if (!match(TokenKind::Comma))
+            break;
     }
     consumeClosingAngle();
     return args;
 }
 
-std::vector<GenericArg> Parser::parseTurbofish() {
-    if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt) {
+std::vector<GenericArg> Parser::parseTurbofish()
+{
+    if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt)
+    {
         advance(); // consume '::'
         return parseGenericArgs(true);
     }
     return {};
 }
 
-StructDecl *Parser::parseStructDecl(std::vector<Attribute> attrs) {
-    auto *sd = ctx_.create<StructDecl>();
-    sd->rawAttrs = std::move(attrs);
-    sd->range.begin = cur().range.begin;
-    expect(TokenKind::KwStruct);
-    if (!check(TokenKind::Ident)) {
-        diags_.error(DiagID::ExpectedIdent, cur().range, "expected struct name");
-    } else {
-        Token t = advance();
-        sd->name = std::string(t.spelling);
-        sd->nameRange = t.range;
-    }
-    if (check(TokenKind::Lt)) {
-        sd->genericParams = parseGenericParams();
-    }
+void Parser::parseRecordFields(std::vector<FieldDecl> &outFields, const char *errMsg)
+{
     expect(TokenKind::LBrace, "'{'");
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         FieldDecl fd;
         fd.attrs = parseAttributes();
         fd.range.begin = cur().range.begin;
-        if (!check(TokenKind::Ident)) {
-            diags_.error(DiagID::ExpectedIdent, cur().range, "expected field name");
+        if (check(TokenKind::KwStruct) && peek(1).kind == TokenKind::LBrace)
+        {
+            advance(); // 'struct'
+            auto *anon = ctx_.create<StructDecl>();
+            anon->rawAttrs = fd.attrs;
+            anon->isAnonymous = true;
+            anon->name = "__anon_s_" + std::to_string(anonCounter_++);
+            anon->range.begin = fd.range.begin;
+            parseRecordFields(anon->fields, "expected field name");
+            anon->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
+            fd.isAnonymous = true;
+            fd.anonStruct = anon;
+            fd.range.end = anon->range.end;
+            outFields.push_back(std::move(fd));
+            match(TokenKind::Comma);
+            continue;
+        }
+        if (check(TokenKind::KwUnion) && peek(1).kind == TokenKind::LBrace)
+        {
+            advance(); // 'union'
+            auto *anon = ctx_.create<UnionDecl>();
+            anon->rawAttrs = fd.attrs;
+            anon->isAnonymous = true;
+            anon->name = "__anon_u_" + std::to_string(anonCounter_++);
+            anon->range.begin = fd.range.begin;
+            parseRecordFields(anon->fields, "expected union field name");
+            anon->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
+            fd.isAnonymous = true;
+            fd.anonUnion = anon;
+            fd.range.end = anon->range.end;
+            outFields.push_back(std::move(fd));
+            match(TokenKind::Comma);
+            continue;
+        }
+        if (!check(TokenKind::Ident))
+        {
+            diags_.error(DiagID::ExpectedIdent, cur().range, errMsg);
             synchronizeStmt();
             break;
         }
@@ -446,58 +567,87 @@ StructDecl *Parser::parseStructDecl(std::vector<Attribute> attrs) {
         expect(TokenKind::Colon, "':'");
         fd.type = parseType();
         fd.range.end = fd.type ? fd.type->range.end : cur().range.end;
-        sd->fields.push_back(std::move(fd));
-        if (!match(TokenKind::Comma)) break;
+        outFields.push_back(std::move(fd));
+        if (!match(TokenKind::Comma))
+            break;
     }
-    sd->range.end = cur().range.end;
     expect(TokenKind::RBrace, "'}'");
+}
+
+StructDecl *Parser::parseStructDecl(std::vector<Attribute> attrs)
+{
+    auto *sd = ctx_.create<StructDecl>();
+    sd->rawAttrs = std::move(attrs);
+    sd->range.begin = cur().range.begin;
+    expect(TokenKind::KwStruct);
+    if (!check(TokenKind::Ident))
+    {
+        diags_.error(DiagID::ExpectedIdent, cur().range, "expected struct name");
+    }
+    else
+    {
+        Token t = advance();
+        sd->name = std::string(t.spelling);
+        sd->nameRange = t.range;
+    }
+    if (check(TokenKind::Lt))
+    {
+        sd->genericParams = parseGenericParams();
+    }
+    if (match(TokenKind::Semi))
+    {
+        sd->isOpaque = true;
+        sd->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
+        return sd;
+    }
+    parseRecordFields(sd->fields, "expected field name");
+    sd->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
     return sd;
 }
 
-UnionDecl *Parser::parseUnionDecl(std::vector<Attribute> attrs) {
+UnionDecl *Parser::parseUnionDecl(std::vector<Attribute> attrs)
+{
     auto *ud = ctx_.create<UnionDecl>();
     ud->rawAttrs = std::move(attrs);
     ud->range.begin = cur().range.begin;
     expect(TokenKind::KwUnion);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected union name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         ud->name = std::string(t.spelling);
         ud->nameRange = t.range;
     }
-    if (check(TokenKind::Lt)) {
+    if (check(TokenKind::Lt))
+    {
         ud->genericParams = parseGenericParams();
     }
-    expect(TokenKind::LBrace, "'{'");
-    while (!check(TokenKind::RBrace) && !atEnd()) {
-        FieldDecl fd;
-        fd.attrs = parseAttributes();
-        fd.range.begin = cur().range.begin;
-        if (!check(TokenKind::Ident)) {
-            diags_.error(DiagID::ExpectedIdent, cur().range, "expected union field name");
-            break;
-        }
-        fd.name = std::string(advance().spelling);
-        expect(TokenKind::Colon, "':'");
-        fd.type = parseType();
-        fd.range.end = fd.type ? fd.type->range.end : cur().range.end;
-        ud->fields.push_back(std::move(fd));
-        if (!match(TokenKind::Comma)) break;
+    if (match(TokenKind::Semi))
+    {
+        ud->isOpaque = true;
+        ud->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
+        return ud;
     }
-    ud->range.end = cur().range.end;
-    expect(TokenKind::RBrace, "'}'");
+    parseRecordFields(ud->fields, "expected union field name");
+    ud->range.end = tokens_[pos_ > 0 ? pos_ - 1 : 0].range.end;
     return ud;
 }
 
-EnumDecl *Parser::parseEnumDecl(std::vector<Attribute> attrs) {
+EnumDecl *Parser::parseEnumDecl(std::vector<Attribute> attrs)
+{
     auto *ed = ctx_.create<EnumDecl>();
     ed->rawAttrs = std::move(attrs);
     ed->range.begin = cur().range.begin;
     expect(TokenKind::KwEnum);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected enum name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         ed->name = std::string(t.spelling);
         ed->nameRange = t.range;
@@ -505,40 +655,50 @@ EnumDecl *Parser::parseEnumDecl(std::vector<Attribute> attrs) {
     expect(TokenKind::Colon, "':' and underlying integer type (e.g. ': i32')");
     ed->underlyingType = parseType();
     expect(TokenKind::LBrace, "'{'");
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         EnumVariantDecl vd;
-        if (!check(TokenKind::Ident)) {
+        if (!check(TokenKind::Ident))
+        {
             diags_.error(DiagID::ExpectedIdent, cur().range, "expected enum variant name");
             break;
         }
         Token vt = advance();
         vd.name = std::string(vt.spelling);
         vd.range = vt.range;
-        if (match(TokenKind::Eq)) {
+        if (match(TokenKind::Eq))
+        {
             vd.valueExpr = parseExpr(false);
-            if (vd.valueExpr) vd.range.end = vd.valueExpr->range.end;
+            if (vd.valueExpr)
+                vd.range.end = vd.valueExpr->range.end;
         }
         ed->variants.push_back(vd);
-        if (!match(TokenKind::Comma)) break;
+        if (!match(TokenKind::Comma))
+            break;
     }
     ed->range.end = cur().range.end;
     expect(TokenKind::RBrace, "'}'");
     return ed;
 }
 
-TypeAliasDecl *Parser::parseTypeAliasDecl(std::vector<Attribute> attrs) {
+TypeAliasDecl *Parser::parseTypeAliasDecl(std::vector<Attribute> attrs)
+{
     auto *ta = ctx_.create<TypeAliasDecl>();
     ta->rawAttrs = std::move(attrs);
     ta->range.begin = cur().range.begin;
     expect(TokenKind::KwType);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected type alias name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         ta->name = std::string(t.spelling);
         ta->nameRange = t.range;
     }
-    if (check(TokenKind::Lt)) {
+    if (check(TokenKind::Lt))
+    {
         ta->genericParams = parseGenericParams();
     }
     expect(TokenKind::Eq, "'='");
@@ -548,14 +708,18 @@ TypeAliasDecl *Parser::parseTypeAliasDecl(std::vector<Attribute> attrs) {
     return ta;
 }
 
-ConstDecl *Parser::parseConstDecl(std::vector<Attribute> attrs) {
+ConstDecl *Parser::parseConstDecl(std::vector<Attribute> attrs)
+{
     auto *cd = ctx_.create<ConstDecl>();
     cd->rawAttrs = std::move(attrs);
     cd->range.begin = cur().range.begin;
     expect(TokenKind::KwConst);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected constant name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         cd->name = std::string(t.spelling);
         cd->nameRange = t.range;
@@ -569,7 +733,8 @@ ConstDecl *Parser::parseConstDecl(std::vector<Attribute> attrs) {
     return cd;
 }
 
-StaticDecl *Parser::parseStaticDecl(std::vector<Attribute> attrs, bool isExtern, AbiKind abi) {
+StaticDecl *Parser::parseStaticDecl(std::vector<Attribute> attrs, bool isExtern, AbiKind abi)
+{
     auto *sd = ctx_.create<StaticDecl>();
     sd->rawAttrs = std::move(attrs);
     sd->isExtern = isExtern;
@@ -577,21 +742,28 @@ StaticDecl *Parser::parseStaticDecl(std::vector<Attribute> attrs, bool isExtern,
     sd->sourceFileID = fileID_;
     sd->range.begin = cur().range.begin;
     expect(TokenKind::KwStatic);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected static variable name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         sd->name = std::string(t.spelling);
         sd->nameRange = t.range;
     }
     expect(TokenKind::Colon, "':'");
     sd->type = parseType();
-    if (isExtern) {
-        if (match(TokenKind::Eq)) {
+    if (isExtern)
+    {
+        if (match(TokenKind::Eq))
+        {
             diags_.error(DiagID::UnexpectedToken, cur().range, "extern static cannot have an initializer");
             parseExpr(true);
         }
-    } else {
+    }
+    else
+    {
         expect(TokenKind::Eq, "'='");
         sd->initExpr = parseExpr(true);
     }
@@ -600,7 +772,8 @@ StaticDecl *Parser::parseStaticDecl(std::vector<Attribute> attrs, bool isExtern,
     return sd;
 }
 
-FnDecl *Parser::parseFnDecl(std::vector<Attribute> attrs, AbiKind abi, bool isExternDecl) {
+FnDecl *Parser::parseFnDecl(std::vector<Attribute> attrs, AbiKind abi, bool isExternDecl)
+{
     auto *fn = ctx_.create<FnDecl>();
     fn->rawAttrs = std::move(attrs);
     fn->abi = abi;
@@ -609,25 +782,32 @@ FnDecl *Parser::parseFnDecl(std::vector<Attribute> attrs, AbiKind abi, bool isEx
     fn->range.begin = cur().range.begin;
 
     expect(TokenKind::KwFn);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected function name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         fn->name = std::string(t.spelling);
         fn->nameRange = t.range;
     }
-    if (!isExternDecl && check(TokenKind::Lt)) {
+    if (!isExternDecl && check(TokenKind::Lt))
+    {
         fn->genericParams = parseGenericParams();
     }
 
     expect(TokenKind::LParen, "'('");
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        if (match(TokenKind::Ellipsis)) {
+    while (!check(TokenKind::RParen) && !atEnd())
+    {
+        if (match(TokenKind::Ellipsis))
+        {
             fn->isVariadic = true;
             break;
         }
         ParamDecl p;
-        if (!check(TokenKind::Ident)) {
+        if (!check(TokenKind::Ident))
+        {
             diags_.error(DiagID::ExpectedIdent, cur().range, "expected parameter name");
             break;
         }
@@ -636,48 +816,68 @@ FnDecl *Parser::parseFnDecl(std::vector<Attribute> attrs, AbiKind abi, bool isEx
         p.range = pt.range;
         expect(TokenKind::Colon, "':'");
         p.type = parseType();
-        if (p.type) p.range.end = p.type->range.end;
+        if (p.type)
+            p.range.end = p.type->range.end;
         fn->params.push_back(std::move(p));
-        if (!match(TokenKind::Comma)) break;
+        if (!match(TokenKind::Comma))
+            break;
     }
     expect(TokenKind::RParen, "')'");
 
-    if (match(TokenKind::Arrow)) {
+    if (match(TokenKind::Arrow))
+    {
         fn->retType = parseType();
     }
 
-    if (isExternDecl) {
+    if (isExternDecl)
+    {
         fn->range.end = cur().range.end;
         expect(TokenKind::Semi, "';'");
-    } else {
+    }
+    else
+    {
         fn->body = parseBlockExpr();
         fn->range.end = fn->body ? fn->body->range.end : cur().range.end;
     }
     return fn;
 }
 
-ExternBlock *Parser::parseExternBlock(std::vector<Attribute> attrs) {
+ExternBlock *Parser::parseExternBlock(std::vector<Attribute> attrs)
+{
     auto *eb = ctx_.create<ExternBlock>();
     eb->rawAttrs = std::move(attrs);
     eb->range.begin = cur().range.begin;
     eb->abi = parseAbiSpec();
     expect(TokenKind::LBrace, "'{'");
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         auto itemAttrs = parseAttributes();
-        if (match(TokenKind::KwExtern)) {
-            if (check(TokenKind::KwStatic)) {
+        if (match(TokenKind::KwExtern))
+        {
+            if (check(TokenKind::KwStatic))
+            {
                 eb->statics.push_back(parseStaticDecl(std::move(itemAttrs), true, eb->abi));
-            } else if (check(TokenKind::KwFn)) {
+            }
+            else if (check(TokenKind::KwFn))
+            {
                 eb->functions.push_back(parseFnDecl(std::move(itemAttrs), eb->abi, true));
-            } else {
+            }
+            else
+            {
                 diags_.error(DiagID::ExpectedItem, cur().range, "expected 'static' or 'fn' in extern block");
                 synchronizeStmt();
             }
-        } else if (check(TokenKind::KwStatic)) {
+        }
+        else if (check(TokenKind::KwStatic))
+        {
             eb->statics.push_back(parseStaticDecl(std::move(itemAttrs), true, eb->abi));
-        } else if (check(TokenKind::KwFn)) {
+        }
+        else if (check(TokenKind::KwFn))
+        {
             eb->functions.push_back(parseFnDecl(std::move(itemAttrs), eb->abi, true));
-        } else {
+        }
+        else
+        {
             diags_.error(DiagID::ExpectedItem, cur().range, "expected 'extern static' or 'fn' inside extern block");
             advance();
             synchronizeStmt();
@@ -688,19 +888,23 @@ ExternBlock *Parser::parseExternBlock(std::vector<Attribute> attrs) {
     return eb;
 }
 
-ImplBlock *Parser::parseImplBlock(std::vector<Attribute> attrs) {
+ImplBlock *Parser::parseImplBlock(std::vector<Attribute> attrs)
+{
     auto *impl = ctx_.create<ImplBlock>();
     impl->rawAttrs = std::move(attrs);
     impl->range.begin = cur().range.begin;
     expect(TokenKind::KwImpl);
-    if (check(TokenKind::Lt)) {
+    if (check(TokenKind::Lt))
+    {
         impl->genericParams = parseGenericParams();
     }
     impl->targetType = parseType();
     expect(TokenKind::LBrace, "'{'");
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         auto mattrs = parseAttributes();
-        if (!check(TokenKind::KwFn)) {
+        if (!check(TokenKind::KwFn))
+        {
             diags_.error(DiagID::ExpectedItem, cur().range, "expected method declaration 'fn' inside impl block");
             advance();
             synchronizeStmt();
@@ -713,70 +917,87 @@ ImplBlock *Parser::parseImplBlock(std::vector<Attribute> attrs) {
     return impl;
 }
 
-MethodDecl *Parser::parseMethodDecl(std::vector<Attribute> attrs) {
+MethodDecl *Parser::parseMethodDecl(std::vector<Attribute> attrs)
+{
     auto *m = ctx_.create<MethodDecl>();
     m->rawAttrs = std::move(attrs);
     m->sourceFileID = fileID_;
     m->range.begin = cur().range.begin;
     expect(TokenKind::KwFn);
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected method name");
-    } else {
+    }
+    else
+    {
         Token t = advance();
         m->name = std::string(t.spelling);
         m->nameRange = t.range;
     }
-    if (check(TokenKind::Lt)) {
+    if (check(TokenKind::Lt))
+    {
         m->genericParams = parseGenericParams();
     }
     expect(TokenKind::LParen, "'('");
 
     bool firstParam = true;
-    while (!check(TokenKind::RParen) && !atEnd()) {
-        if (firstParam) {
+    while (!check(TokenKind::RParen) && !atEnd())
+    {
+        if (firstParam)
+        {
             firstParam = false;
             // Check valid receivers: self, *self
-            if (check(TokenKind::KwSelf)) {
+            if (check(TokenKind::KwSelf))
+            {
                 m->receiver = ReceiverKind::SelfValue;
                 m->receiverRange = advance().range;
-                if (!match(TokenKind::Comma)) break;
+                if (!match(TokenKind::Comma))
+                    break;
                 continue;
             }
-            if (check(TokenKind::Star) && peek(1).kind == TokenKind::KwSelf) {
+            if (check(TokenKind::Star) && peek(1).kind == TokenKind::KwSelf)
+            {
                 m->receiver = ReceiverKind::SelfPtr;
                 SourceLocation begin = advance().range.begin;
                 SourceLocation end = advance().range.end;
                 m->receiverRange = {begin, end};
-                if (!match(TokenKind::Comma)) break;
+                if (!match(TokenKind::Comma))
+                    break;
                 continue;
             }
             // Explicitly catch forbidden &self and const *self with clear diagnostic
-            if (check(TokenKind::Amp) && peek(1).kind == TokenKind::KwSelf) {
+            if (check(TokenKind::Amp) && peek(1).kind == TokenKind::KwSelf)
+            {
                 SourceLocation begin = advance().range.begin;
                 SourceLocation end = advance().range.end;
                 diags_.error(DiagID::InvalidReceiver, {begin, end},
                              "receiver '&self' is not allowed in Krust; use 'self' or '*self'");
                 m->receiver = ReceiverKind::SelfPtr;
-                if (!match(TokenKind::Comma)) break;
+                if (!match(TokenKind::Comma))
+                    break;
                 continue;
             }
-            if (check(TokenKind::KwConst) && peek(1).kind == TokenKind::Star && peek(2).kind == TokenKind::KwSelf) {
+            if (check(TokenKind::KwConst) && peek(1).kind == TokenKind::Star && peek(2).kind == TokenKind::KwSelf)
+            {
                 SourceLocation begin = advance().range.begin;
                 advance();
                 SourceLocation end = advance().range.end;
                 diags_.error(DiagID::InvalidReceiver, {begin, end},
                              "receiver 'const *self' is not allowed in Krust; use 'self' or '*self'");
                 m->receiver = ReceiverKind::SelfPtr;
-                if (!match(TokenKind::Comma)) break;
+                if (!match(TokenKind::Comma))
+                    break;
                 continue;
             }
         }
-        if (match(TokenKind::Ellipsis)) {
+        if (match(TokenKind::Ellipsis))
+        {
             m->isVariadic = true;
             break;
         }
         ParamDecl p;
-        if (!check(TokenKind::Ident)) {
+        if (!check(TokenKind::Ident))
+        {
             diags_.error(DiagID::ExpectedIdent, cur().range, "expected parameter name");
             break;
         }
@@ -785,13 +1006,16 @@ MethodDecl *Parser::parseMethodDecl(std::vector<Attribute> attrs) {
         p.range = pt.range;
         expect(TokenKind::Colon, "':'");
         p.type = parseType();
-        if (p.type) p.range.end = p.type->range.end;
+        if (p.type)
+            p.range.end = p.type->range.end;
         m->params.push_back(std::move(p));
-        if (!match(TokenKind::Comma)) break;
+        if (!match(TokenKind::Comma))
+            break;
     }
     expect(TokenKind::RParen, "')'");
 
-    if (match(TokenKind::Arrow)) {
+    if (match(TokenKind::Arrow))
+    {
         m->retType = parseType();
     }
     m->body = parseBlockExpr();
@@ -803,31 +1027,34 @@ MethodDecl *Parser::parseMethodDecl(std::vector<Attribute> attrs) {
 // Types
 // ---------------------------------------------------------------------------
 
-bool Parser::startsType(const Token &t) const {
-    return t.isAny(TokenKind::Star, TokenKind::KwConst, TokenKind::LBracket,
-                   TokenKind::KwFn, TokenKind::KwExtern, TokenKind::LParen,
-                   TokenKind::Ident, TokenKind::KwVoid, TokenKind::KwVaList,
-                   TokenKind::KwSelfType);
+bool Parser::startsType(const Token &t) const
+{
+    return t.isAny(TokenKind::Star, TokenKind::KwConst, TokenKind::LBracket, TokenKind::KwFn, TokenKind::KwExtern,
+                   TokenKind::LParen, TokenKind::Ident, TokenKind::KwVoid, TokenKind::KwVaList, TokenKind::KwSelfType);
 }
 
-TypeExpr *Parser::parseType() {
+TypeExpr *Parser::parseType()
+{
     auto *te = ctx_.create<TypeExpr>();
     te->range.begin = cur().range.begin;
 
-    if (match(TokenKind::KwConst)) {
+    if (match(TokenKind::KwConst))
+    {
         expect(TokenKind::Star, "'*' after 'const' in pointer type");
         te->kind = TypeExprKind::ConstPtr;
         te->pointee = parseType();
         te->range.end = te->pointee ? te->pointee->range.end : cur().range.end;
         return te;
     }
-    if (match(TokenKind::Star)) {
+    if (match(TokenKind::Star))
+    {
         te->kind = TypeExprKind::Ptr;
         te->pointee = parseType();
         te->range.end = te->pointee ? te->pointee->range.end : cur().range.end;
         return te;
     }
-    if (match(TokenKind::LBracket)) {
+    if (match(TokenKind::LBracket))
+    {
         te->kind = TypeExprKind::Array;
         te->elemType = parseType();
         expect(TokenKind::Semi, "';'");
@@ -836,47 +1063,59 @@ TypeExpr *Parser::parseType() {
         expect(TokenKind::RBracket, "']'");
         return te;
     }
-    if (match(TokenKind::LParen)) {
+    if (match(TokenKind::LParen))
+    {
         te->kind = TypeExprKind::Unit;
         te->range.end = cur().range.end;
         expect(TokenKind::RParen, "')' for unit type '()'");
         return te;
     }
-    if (check(TokenKind::KwFn) || (check(TokenKind::KwExtern) && peek(1).kind == TokenKind::StringLit)) {
+    if (check(TokenKind::KwFn) || (check(TokenKind::KwExtern) && peek(1).kind == TokenKind::StringLit))
+    {
         te->kind = TypeExprKind::FnPtr;
-        if (check(TokenKind::KwExtern)) {
+        if (check(TokenKind::KwExtern))
+        {
             te->abi = parseAbiSpec();
         }
         expect(TokenKind::KwFn, "'fn'");
         expect(TokenKind::LParen, "'('");
-        while (!check(TokenKind::RParen) && !atEnd()) {
-            if (match(TokenKind::Ellipsis)) {
+        while (!check(TokenKind::RParen) && !atEnd())
+        {
+            if (match(TokenKind::Ellipsis))
+            {
                 te->isVariadic = true;
                 break;
             }
             te->paramTypes.push_back(parseType());
-            if (!match(TokenKind::Comma)) break;
+            if (!match(TokenKind::Comma))
+                break;
         }
         expect(TokenKind::RParen, "')'");
-        if (match(TokenKind::Arrow)) {
+        if (match(TokenKind::Arrow))
+        {
             te->retType = parseType();
         }
         te->range.end = te->retType ? te->retType->range.end : cur().range.end;
         return te;
     }
-    if (cur().isAny(TokenKind::Ident, TokenKind::KwVoid, TokenKind::KwVaList, TokenKind::KwSelfType)) {
+    if (cur().isAny(TokenKind::Ident, TokenKind::KwVoid, TokenKind::KwVaList, TokenKind::KwSelfType))
+    {
         te->kind = TypeExprKind::Named;
-        while (true) {
+        while (true)
+        {
             PathSegment seg;
             Token nt = advance();
             seg.name = std::string(nt.spelling);
             seg.range = nt.range;
-            if (check(TokenKind::Lt)) {
+            if (check(TokenKind::Lt))
+            {
                 seg.genericArgs = parseGenericArgs(false);
             }
             te->path.push_back(std::move(seg));
-            if (match(TokenKind::ColonColon)) {
-                if (!cur().isAny(TokenKind::Ident, TokenKind::KwSelfType)) {
+            if (match(TokenKind::ColonColon))
+            {
+                if (!cur().isAny(TokenKind::Ident, TokenKind::KwSelfType))
+                {
                     diags_.error(DiagID::ExpectedIdent, cur().range, "expected path segment after '::'");
                     break;
                 }
@@ -899,43 +1138,52 @@ TypeExpr *Parser::parseType() {
 // Statements & Blocks
 // ---------------------------------------------------------------------------
 
-bool Parser::isBlockLikeExpr(const Expr *e) {
-    if (!e) return false;
-    return e->kind == ExprKind::Block || e->kind == ExprKind::If ||
-           e->kind == ExprKind::While || e->kind == ExprKind::Loop ||
-           e->kind == ExprKind::Match;
+bool Parser::isBlockLikeExpr(const Expr *e)
+{
+    if (!e)
+        return false;
+    return e->kind == ExprKind::Block || e->kind == ExprKind::If || e->kind == ExprKind::While ||
+           e->kind == ExprKind::Loop || e->kind == ExprKind::Match;
 }
 
-Expr *Parser::parseBlockExpr() {
+Expr *Parser::parseBlockExpr()
+{
     auto *blk = ctx_.create<Expr>();
     blk->kind = ExprKind::Block;
     blk->range.begin = cur().range.begin;
     expect(TokenKind::LBrace, "'{'");
 
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         // Statement-leading keywords
-        if (cur().isAny(TokenKind::KwLet, TokenKind::KwReturn, TokenKind::KwBreak,
-                        TokenKind::KwContinue, TokenKind::KwConst, TokenKind::Semi)) {
+        if (cur().isAny(TokenKind::KwLet, TokenKind::KwReturn, TokenKind::KwBreak, TokenKind::KwContinue,
+                        TokenKind::KwConst, TokenKind::Semi))
+        {
             Stmt *s = parseStmt();
-            if (s) blk->stmts.push_back(s);
+            if (s)
+                blk->stmts.push_back(s);
             continue;
         }
 
         Expr *e = nullptr;
-        if (cur().isAny(TokenKind::KwIf, TokenKind::KwWhile, TokenKind::KwLoop,
-                        TokenKind::KwMatch, TokenKind::LBrace)) {
+        if (cur().isAny(TokenKind::KwIf, TokenKind::KwWhile, TokenKind::KwLoop, TokenKind::KwMatch, TokenKind::LBrace))
+        {
             // Stop unparenthesized block-like statements at '}' so leading '*', '-', '&'
             // on the following statement cannot attach as binary operators.
             e = parsePrimaryExpr(true);
-        } else {
+        }
+        else
+        {
             e = parseExpr(true);
         }
-        if (!e) {
+        if (!e)
+        {
             synchronizeStmt();
             continue;
         }
 
-        if (match(TokenKind::Semi)) {
+        if (match(TokenKind::Semi))
+        {
             auto *s = ctx_.create<Stmt>();
             s->kind = StmtKind::Expr;
             s->expr = e;
@@ -945,12 +1193,14 @@ Expr *Parser::parseBlockExpr() {
             continue;
         }
 
-        if (check(TokenKind::RBrace)) {
+        if (check(TokenKind::RBrace))
+        {
             blk->tailExpr = e;
             break;
         }
 
-        if (isBlockLikeExpr(e)) {
+        if (isBlockLikeExpr(e))
+        {
             auto *s = ctx_.create<Stmt>();
             s->kind = StmtKind::Expr;
             s->expr = e;
@@ -974,20 +1224,25 @@ Expr *Parser::parseBlockExpr() {
     return blk;
 }
 
-Stmt *Parser::parseStmt() {
+Stmt *Parser::parseStmt()
+{
     auto *s = ctx_.create<Stmt>();
     s->range.begin = cur().range.begin;
 
-    if (match(TokenKind::Semi)) {
+    if (match(TokenKind::Semi))
+    {
         s->kind = StmtKind::Empty;
         return s;
     }
-    if (check(TokenKind::KwLet)) {
+    if (check(TokenKind::KwLet))
+    {
         return parseLetStmt();
     }
-    if (match(TokenKind::KwReturn)) {
+    if (match(TokenKind::KwReturn))
+    {
         s->kind = StmtKind::Return;
-        if (!check(TokenKind::Semi)) {
+        if (!check(TokenKind::Semi))
+        {
             s->expr = parseExpr(true);
         }
         s->range.end = cur().range.end;
@@ -995,9 +1250,11 @@ Stmt *Parser::parseStmt() {
         s->hasSemi = true;
         return s;
     }
-    if (match(TokenKind::KwBreak)) {
+    if (match(TokenKind::KwBreak))
+    {
         s->kind = StmtKind::Break;
-        if (!check(TokenKind::Semi)) {
+        if (!check(TokenKind::Semi))
+        {
             s->expr = parseExpr(true);
         }
         s->range.end = cur().range.end;
@@ -1005,14 +1262,16 @@ Stmt *Parser::parseStmt() {
         s->hasSemi = true;
         return s;
     }
-    if (match(TokenKind::KwContinue)) {
+    if (match(TokenKind::KwContinue))
+    {
         s->kind = StmtKind::Continue;
         s->range.end = cur().range.end;
         expect(TokenKind::Semi, "';'");
         s->hasSemi = true;
         return s;
     }
-    if (check(TokenKind::KwConst)) {
+    if (check(TokenKind::KwConst))
+    {
         s->kind = StmtKind::ConstItem;
         s->constDecl = parseConstDecl({});
         s->range = s->constDecl->range;
@@ -1020,35 +1279,45 @@ Stmt *Parser::parseStmt() {
     }
     s->kind = StmtKind::Expr;
     s->expr = parseExpr(true);
-    if (!isBlockLikeExpr(s->expr)) {
+    if (!isBlockLikeExpr(s->expr))
+    {
         s->hasSemi = expect(TokenKind::Semi, "';'");
-    } else {
+    }
+    else
+    {
         s->hasSemi = match(TokenKind::Semi);
     }
     return s;
 }
 
-Stmt *Parser::parseLetStmt() {
+Stmt *Parser::parseLetStmt()
+{
     auto *s = ctx_.create<Stmt>();
     s->kind = StmtKind::Let;
     s->range.begin = cur().range.begin;
     expect(TokenKind::KwLet);
 
-    if (check(TokenKind::Ident)) {
+    if (check(TokenKind::Ident))
+    {
         Token nt = advance();
-        if (nt.spelling == "_") {
+        if (nt.spelling == "_")
+        {
             s->isWildcard = true;
         }
         s->varName = std::string(nt.spelling);
         s->nameRange = nt.range;
-    } else {
+    }
+    else
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected variable name or '_' after 'let'");
     }
 
-    if (match(TokenKind::Colon)) {
+    if (match(TokenKind::Colon))
+    {
         s->varType = parseType();
     }
-    if (match(TokenKind::Eq)) {
+    if (match(TokenKind::Eq))
+    {
         s->initExpr = parseExpr(true);
     }
     s->range.end = cur().range.end;
@@ -1061,38 +1330,54 @@ Stmt *Parser::parseLetStmt() {
 // Expressions (Pratt precedence climbing)
 // ---------------------------------------------------------------------------
 
-int Parser::binaryPrecedence(TokenKind op) {
-    switch (op) {
-        case TokenKind::PipePipe: return 10;
-        case TokenKind::AmpAmp: return 20;
-        case TokenKind::EqEq:
-        case TokenKind::BangEq:
-        case TokenKind::Lt:
-        case TokenKind::LtEq:
-        case TokenKind::Gt:
-        case TokenKind::GtEq: return 30;
-        case TokenKind::Pipe: return 40;
-        case TokenKind::Caret: return 50;
-        case TokenKind::Amp: return 60;
-        case TokenKind::Shl:
-        case TokenKind::Shr: return 70;
-        case TokenKind::Plus:
-        case TokenKind::Minus: return 80;
-        case TokenKind::Star:
-        case TokenKind::Slash:
-        case TokenKind::Percent: return 90;
-        default: return -1;
+int Parser::binaryPrecedence(TokenKind op)
+{
+    switch (op)
+    {
+    case TokenKind::PipePipe:
+        return 10;
+    case TokenKind::AmpAmp:
+        return 20;
+    case TokenKind::EqEq:
+    case TokenKind::BangEq:
+    case TokenKind::Lt:
+    case TokenKind::LtEq:
+    case TokenKind::Gt:
+    case TokenKind::GtEq:
+        return 30;
+    case TokenKind::Pipe:
+        return 40;
+    case TokenKind::Caret:
+        return 50;
+    case TokenKind::Amp:
+        return 60;
+    case TokenKind::Shl:
+    case TokenKind::Shr:
+        return 70;
+    case TokenKind::Plus:
+    case TokenKind::Minus:
+        return 80;
+    case TokenKind::Star:
+    case TokenKind::Slash:
+    case TokenKind::Percent:
+        return 90;
+    default:
+        return -1;
     }
 }
 
-Expr *Parser::parseExpr(bool allowStructInit) {
+Expr *Parser::parseExpr(bool allowStructInit)
+{
     return parseAssignExpr(allowStructInit);
 }
 
-Expr *Parser::parseAssignExpr(bool allowStructInit) {
+Expr *Parser::parseAssignExpr(bool allowStructInit)
+{
     Expr *lhs = parseBinaryExpr(0, allowStructInit);
-    if (!lhs) return nullptr;
-    if (isAssignOp(cur().kind)) {
+    if (!lhs)
+        return nullptr;
+    if (isAssignOp(cur().kind))
+    {
         Token op = advance();
         Expr *rhs = parseAssignExpr(allowStructInit);
         auto *bin = ctx_.create<Expr>();
@@ -1106,13 +1391,17 @@ Expr *Parser::parseAssignExpr(bool allowStructInit) {
     return lhs;
 }
 
-Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit) {
+Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit)
+{
     Expr *lhs = parseCastExpr(allowStructInit);
-    if (!lhs) return nullptr;
+    if (!lhs)
+        return nullptr;
 
-    while (true) {
+    while (true)
+    {
         int prec = binaryPrecedence(cur().kind);
-        if (prec < minPrec) break;
+        if (prec < minPrec)
+            break;
 
         Token op = advance();
         int nextMinPrec = prec + 1;
@@ -1126,7 +1415,8 @@ Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit) {
         lhs = bin;
 
         // Disallow chained comparison operators (a < b < c)
-        if (prec == 30 && binaryPrecedence(cur().kind) == 30) {
+        if (prec == 30 && binaryPrecedence(cur().kind) == 30)
+        {
             diags_.error(DiagID::UnexpectedToken, cur().range,
                          "chained comparison operators are not allowed; use parentheses or '&&'");
         }
@@ -1134,9 +1424,11 @@ Expr *Parser::parseBinaryExpr(int minPrec, bool allowStructInit) {
     return lhs;
 }
 
-Expr *Parser::parseCastExpr(bool allowStructInit) {
+Expr *Parser::parseCastExpr(bool allowStructInit)
+{
     Expr *e = parseUnaryExpr(allowStructInit);
-    while (e && match(TokenKind::KwAs)) {
+    while (e && match(TokenKind::KwAs))
+    {
         TypeExpr *target = parseType();
         auto *cast = ctx_.create<Expr>();
         cast->kind = ExprKind::Cast;
@@ -1148,8 +1440,10 @@ Expr *Parser::parseCastExpr(bool allowStructInit) {
     return e;
 }
 
-Expr *Parser::parseUnaryExpr(bool allowStructInit) {
-    if (cur().isAny(TokenKind::Minus, TokenKind::Bang, TokenKind::Star, TokenKind::Amp)) {
+Expr *Parser::parseUnaryExpr(bool allowStructInit)
+{
+    if (cur().isAny(TokenKind::Minus, TokenKind::Bang, TokenKind::Star, TokenKind::Amp))
+    {
         Token op = advance();
         Expr *operand = parseUnaryExpr(allowStructInit);
         auto *u = ctx_.create<Expr>();
@@ -1162,33 +1456,43 @@ Expr *Parser::parseUnaryExpr(bool allowStructInit) {
     return parsePostfixExpr(allowStructInit);
 }
 
-std::vector<Expr *> Parser::parseCallArgs() {
+std::vector<Expr *> Parser::parseCallArgs()
+{
     std::vector<Expr *> args;
     expect(TokenKind::LParen, "'('");
-    while (!check(TokenKind::RParen) && !atEnd()) {
+    while (!check(TokenKind::RParen) && !atEnd())
+    {
         Expr *a = parseExpr(true);
-        if (a) args.push_back(a);
-        if (!match(TokenKind::Comma)) break;
+        if (a)
+            args.push_back(a);
+        if (!match(TokenKind::Comma))
+            break;
     }
     expect(TokenKind::RParen, "')'");
     return args;
 }
 
-Expr *Parser::parsePostfixExpr(bool allowStructInit) {
+Expr *Parser::parsePostfixExpr(bool allowStructInit)
+{
     Expr *e = parsePrimaryExpr(allowStructInit);
     // Do not attach postfix call/index/member directly onto unparenthesized block-like
     // expressions (e.g. `if cond { return; }\n(a & b) != 0`).
-    if (isBlockLikeExpr(e)) return e;
-    while (e) {
-        if (check(TokenKind::Dot) || check(TokenKind::Arrow)) {
+    if (isBlockLikeExpr(e))
+        return e;
+    while (e)
+    {
+        if (check(TokenKind::Dot) || check(TokenKind::Arrow))
+        {
             bool isArrow = (advance().kind == TokenKind::Arrow);
-            if (!check(TokenKind::Ident)) {
+            if (!check(TokenKind::Ident))
+            {
                 diags_.error(DiagID::ExpectedIdent, cur().range, "expected member or method name");
                 break;
             }
             Token nameTok = advance();
             auto gargs = parseTurbofish();
-            if (check(TokenKind::LParen)) {
+            if (check(TokenKind::LParen))
+            {
                 auto args = parseCallArgs();
                 auto *mc = ctx_.create<Expr>();
                 mc->kind = ExprKind::MethodCall;
@@ -1200,7 +1504,9 @@ Expr *Parser::parsePostfixExpr(bool allowStructInit) {
                 mc->args = std::move(args);
                 mc->range = SourceRange::merge(e->range, tokens_[pos_ > 0 ? pos_ - 1 : 0].range);
                 e = mc;
-            } else {
+            }
+            else
+            {
                 auto *mem = ctx_.create<Expr>();
                 mem->kind = ExprKind::Member;
                 mem->lhs = e;
@@ -1210,7 +1516,9 @@ Expr *Parser::parsePostfixExpr(bool allowStructInit) {
                 mem->range = SourceRange::merge(e->range, nameTok.range);
                 e = mem;
             }
-        } else if (match(TokenKind::LBracket)) {
+        }
+        else if (match(TokenKind::LBracket))
+        {
             Expr *idx = parseExpr(true);
             SourceLocation endLoc = cur().range.end;
             expect(TokenKind::RBracket, "']'");
@@ -1220,7 +1528,9 @@ Expr *Parser::parsePostfixExpr(bool allowStructInit) {
             ie->rhs = idx;
             ie->range = {e->range.begin, endLoc};
             e = ie;
-        } else if (check(TokenKind::LParen)) {
+        }
+        else if (check(TokenKind::LParen))
+        {
             auto args = parseCallArgs();
             auto *ce = ctx_.create<Expr>();
             ce->kind = ExprKind::Call;
@@ -1228,146 +1538,157 @@ Expr *Parser::parsePostfixExpr(bool allowStructInit) {
             ce->args = std::move(args);
             ce->range = SourceRange::merge(e->range, tokens_[pos_ > 0 ? pos_ - 1 : 0].range);
             e = ce;
-        } else {
+        }
+        else
+        {
             break;
         }
     }
     return e;
 }
 
-Expr *Parser::parsePrimaryExpr(bool allowStructInit) {
-    switch (cur().kind) {
-        case TokenKind::IntLit: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::IntLit;
-            e->range = t.range;
-            e->intVal = t.intValue;
-            e->numSuffix = t.numSuffix;
-            return e;
-        }
-        case TokenKind::FloatLit: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::FloatLit;
-            e->range = t.range;
-            e->floatVal = t.floatValue;
-            e->numSuffix = t.numSuffix;
-            return e;
-        }
-        case TokenKind::KwTrue:
-        case TokenKind::KwFalse: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::BoolLit;
-            e->range = t.range;
-            e->boolVal = (t.kind == TokenKind::KwTrue);
-            return e;
-        }
-        case TokenKind::ByteLit: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::ByteLit;
-            e->range = t.range;
-            e->byteVal = t.byteValue;
-            return e;
-        }
-        case TokenKind::CStringLit: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::CStringLit;
-            e->range = t.range;
-            e->strVal = t.decodedString;
-            return e;
-        }
-        case TokenKind::KwNull: {
-            Token t = advance();
-            auto *e = ctx_.create<Expr>();
-            e->kind = ExprKind::Null;
-            e->range = t.range;
-            if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt) {
-                e->genericArgs = parseTurbofish();
-                expect(TokenKind::LParen, "'(' after null::<T>");
-                e->range.end = cur().range.end;
-                expect(TokenKind::RParen, "')'");
-            } else if (match(TokenKind::LParen)) {
-                e->range.end = cur().range.end;
-                expect(TokenKind::RParen, "')'");
-            }
-            return e;
-        }
-        case TokenKind::KwSizeof:
-            return parseSizeOrAlignOf(ExprKind::SizeOf);
-        case TokenKind::KwAlignof:
-            return parseSizeOrAlignOf(ExprKind::AlignOf);
-        case TokenKind::KwOffsetof:
-            return parseOffsetOf();
-        case TokenKind::KwVaStart:
-            return parseVaIntrinsic(ExprKind::VaStart);
-        case TokenKind::KwVaArg:
-            return parseVaIntrinsic(ExprKind::VaArg);
-        case TokenKind::KwVaCopy:
-            return parseVaIntrinsic(ExprKind::VaCopy);
-        case TokenKind::KwVaEnd:
-            return parseVaIntrinsic(ExprKind::VaEnd);
-        case TokenKind::LBracket:
-            return parseArrayExpr();
-        case TokenKind::LBrace:
-            return parseBlockExpr();
-        case TokenKind::KwIf:
-            return parseIfExpr();
-        case TokenKind::KwWhile:
-            return parseWhileExpr();
-        case TokenKind::KwLoop:
-            return parseLoopExpr();
-        case TokenKind::KwMatch:
-            return parseMatchExpr();
-        case TokenKind::LParen: {
-            SourceLocation begin = advance().range.begin;
-            if (check(TokenKind::RParen)) {
-                // Empty unit literal ()
-                SourceLocation end = advance().range.end;
-                auto *e = ctx_.create<Expr>();
-                e->kind = ExprKind::Block;
-                e->range = {begin, end};
-                return e;
-            }
-            Expr *inner = parseExpr(true);
-            SourceLocation end = cur().range.end;
+Expr *Parser::parsePrimaryExpr(bool allowStructInit)
+{
+    switch (cur().kind)
+    {
+    case TokenKind::IntLit: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::IntLit;
+        e->range = t.range;
+        e->intVal = t.intValue;
+        e->numSuffix = t.numSuffix;
+        return e;
+    }
+    case TokenKind::FloatLit: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::FloatLit;
+        e->range = t.range;
+        e->floatVal = t.floatValue;
+        e->numSuffix = t.numSuffix;
+        return e;
+    }
+    case TokenKind::KwTrue:
+    case TokenKind::KwFalse: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::BoolLit;
+        e->range = t.range;
+        e->boolVal = (t.kind == TokenKind::KwTrue);
+        return e;
+    }
+    case TokenKind::ByteLit: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::ByteLit;
+        e->range = t.range;
+        e->byteVal = t.byteValue;
+        return e;
+    }
+    case TokenKind::CStringLit: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::CStringLit;
+        e->range = t.range;
+        e->strVal = t.decodedString;
+        return e;
+    }
+    case TokenKind::KwNull: {
+        Token t = advance();
+        auto *e = ctx_.create<Expr>();
+        e->kind = ExprKind::Null;
+        e->range = t.range;
+        if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt)
+        {
+            e->genericArgs = parseTurbofish();
+            expect(TokenKind::LParen, "'(' after null::<T>");
+            e->range.end = cur().range.end;
             expect(TokenKind::RParen, "')'");
-            auto *p = ctx_.create<Expr>();
-            p->kind = ExprKind::Paren;
-            p->lhs = inner;
-            p->range = {begin, end};
-            return p;
         }
-        case TokenKind::Ident:
-        case TokenKind::KwSelf:
-        case TokenKind::KwSelfType:
-            return parsePathOrStructExpr(allowStructInit);
-        default:
-            diags_.error(DiagID::ExpectedExpr, cur().range,
-                         "expected expression, found '" +
-                             std::string(cur().spelling.empty() ? tokenKindName(cur().kind) : cur().spelling) + "'");
-            return nullptr;
+        else if (match(TokenKind::LParen))
+        {
+            e->range.end = cur().range.end;
+            expect(TokenKind::RParen, "')'");
+        }
+        return e;
+    }
+    case TokenKind::KwSizeof:
+        return parseSizeOrAlignOf(ExprKind::SizeOf);
+    case TokenKind::KwAlignof:
+        return parseSizeOrAlignOf(ExprKind::AlignOf);
+    case TokenKind::KwOffsetof:
+        return parseOffsetOf();
+    case TokenKind::KwVaStart:
+        return parseVaIntrinsic(ExprKind::VaStart);
+    case TokenKind::KwVaArg:
+        return parseVaIntrinsic(ExprKind::VaArg);
+    case TokenKind::KwVaCopy:
+        return parseVaIntrinsic(ExprKind::VaCopy);
+    case TokenKind::KwVaEnd:
+        return parseVaIntrinsic(ExprKind::VaEnd);
+    case TokenKind::LBracket:
+        return parseArrayExpr();
+    case TokenKind::LBrace:
+        return parseBlockExpr();
+    case TokenKind::KwIf:
+        return parseIfExpr();
+    case TokenKind::KwWhile:
+        return parseWhileExpr();
+    case TokenKind::KwLoop:
+        return parseLoopExpr();
+    case TokenKind::KwMatch:
+        return parseMatchExpr();
+    case TokenKind::LParen: {
+        SourceLocation begin = advance().range.begin;
+        if (check(TokenKind::RParen))
+        {
+            // Empty unit literal ()
+            SourceLocation end = advance().range.end;
+            auto *e = ctx_.create<Expr>();
+            e->kind = ExprKind::Block;
+            e->range = {begin, end};
+            return e;
+        }
+        Expr *inner = parseExpr(true);
+        SourceLocation end = cur().range.end;
+        expect(TokenKind::RParen, "')'");
+        auto *p = ctx_.create<Expr>();
+        p->kind = ExprKind::Paren;
+        p->lhs = inner;
+        p->range = {begin, end};
+        return p;
+    }
+    case TokenKind::Ident:
+    case TokenKind::KwSelf:
+    case TokenKind::KwSelfType:
+        return parsePathOrStructExpr(allowStructInit);
+    default:
+        diags_.error(DiagID::ExpectedExpr, cur().range,
+                     "expected expression, found '" +
+                         std::string(cur().spelling.empty() ? tokenKindName(cur().kind) : cur().spelling) + "'");
+        return nullptr;
     }
 }
 
-Expr *Parser::parsePathOrStructExpr(bool allowStructInit) {
+Expr *Parser::parsePathOrStructExpr(bool allowStructInit)
+{
     SourceLocation begin = cur().range.begin;
     std::vector<PathSegment> segs;
 
-    while (true) {
+    while (true)
+    {
         PathSegment seg;
         Token nt = advance();
         seg.name = std::string(nt.spelling);
         seg.range = nt.range;
-        if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt) {
+        if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt)
+        {
             seg.genericArgs = parseTurbofish();
         }
         segs.push_back(std::move(seg));
-        if (check(TokenKind::ColonColon) &&
-            peek(1).isAny(TokenKind::Ident, TokenKind::KwSelfType)) {
+        if (check(TokenKind::ColonColon) && peek(1).isAny(TokenKind::Ident, TokenKind::KwSelfType))
+        {
             advance(); // consume '::'
             continue;
         }
@@ -1375,24 +1696,30 @@ Expr *Parser::parsePathOrStructExpr(bool allowStructInit) {
     }
 
     SourceLocation end = segs.back().range.end;
-    if (allowStructInit && check(TokenKind::LBrace)) {
+    if (allowStructInit && check(TokenKind::LBrace))
+    {
         auto *si = ctx_.create<Expr>();
         si->kind = ExprKind::StructInit;
         si->path = std::move(segs);
         si->range.begin = begin;
         advance(); // consume '{'
-        while (!check(TokenKind::RBrace) && !atEnd()) {
+        while (!check(TokenKind::RBrace) && !atEnd())
+        {
             FieldInit fi;
-            if (!check(TokenKind::Ident)) {
+            if (!check(TokenKind::Ident))
+            {
                 diags_.error(DiagID::ExpectedFieldInit, cur().range, "expected field name in struct initializer");
                 break;
             }
             Token ft = advance();
             fi.name = std::string(ft.spelling);
             fi.range = ft.range;
-            if (match(TokenKind::Colon)) {
+            if (match(TokenKind::Colon))
+            {
                 fi.value = parseExpr(true);
-            } else {
+            }
+            else
+            {
                 // Shorthand field init: Foo { x } -> Foo { x: x }
                 auto *ve = ctx_.create<Expr>();
                 ve->kind = ExprKind::Path;
@@ -1403,9 +1730,11 @@ Expr *Parser::parsePathOrStructExpr(bool allowStructInit) {
                 ve->path.push_back(std::move(vs));
                 fi.value = ve;
             }
-            if (fi.value) fi.range.end = fi.value->range.end;
+            if (fi.value)
+                fi.range.end = fi.value->range.end;
             si->fieldInits.push_back(std::move(fi));
-            if (!match(TokenKind::Comma)) break;
+            if (!match(TokenKind::Comma))
+                break;
         }
         si->range.end = cur().range.end;
         expect(TokenKind::RBrace, "'}'");
@@ -1419,7 +1748,8 @@ Expr *Parser::parsePathOrStructExpr(bool allowStructInit) {
     return p;
 }
 
-Expr *Parser::parseIfExpr() {
+Expr *Parser::parseIfExpr()
+{
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::If;
     e->range.begin = cur().range.begin;
@@ -1427,18 +1757,24 @@ Expr *Parser::parseIfExpr() {
     e->cond = parseExpr(false);
     e->thenBranch = parseBlockExpr();
     e->range.end = e->thenBranch ? e->thenBranch->range.end : cur().range.end;
-    if (match(TokenKind::KwElse)) {
-        if (check(TokenKind::KwIf)) {
+    if (match(TokenKind::KwElse))
+    {
+        if (check(TokenKind::KwIf))
+        {
             e->elseBranch = parseIfExpr();
-        } else {
+        }
+        else
+        {
             e->elseBranch = parseBlockExpr();
         }
-        if (e->elseBranch) e->range.end = e->elseBranch->range.end;
+        if (e->elseBranch)
+            e->range.end = e->elseBranch->range.end;
     }
     return e;
 }
 
-Expr *Parser::parseWhileExpr() {
+Expr *Parser::parseWhileExpr()
+{
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::While;
     e->range.begin = cur().range.begin;
@@ -1449,7 +1785,8 @@ Expr *Parser::parseWhileExpr() {
     return e;
 }
 
-Expr *Parser::parseLoopExpr() {
+Expr *Parser::parseLoopExpr()
+{
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::Loop;
     e->range.begin = cur().range.begin;
@@ -1459,14 +1796,17 @@ Expr *Parser::parseLoopExpr() {
     return e;
 }
 
-Pattern *Parser::parsePattern() {
+Pattern *Parser::parsePattern()
+{
     Pattern *first = parseSinglePattern();
-    if (!check(TokenKind::Pipe)) return first;
+    if (!check(TokenKind::Pipe))
+        return first;
     auto *orPat = ctx_.create<Pattern>();
     orPat->kind = PatternKind::Or;
     orPat->range.begin = first->range.begin;
     orPat->alternatives.push_back(first);
-    while (match(TokenKind::Pipe)) {
+    while (match(TokenKind::Pipe))
+    {
         Pattern *alt = parseSinglePattern();
         orPat->alternatives.push_back(alt);
         orPat->range.end = alt->range.end;
@@ -1474,45 +1814,57 @@ Pattern *Parser::parsePattern() {
     return orPat;
 }
 
-Pattern *Parser::parseSinglePattern() {
+Pattern *Parser::parseSinglePattern()
+{
     auto *p = ctx_.create<Pattern>();
     p->range = cur().range;
 
-    if (check(TokenKind::Ident) && cur().spelling == "_") {
+    if (check(TokenKind::Ident) && cur().spelling == "_")
+    {
         p->kind = PatternKind::Wildcard;
         p->range = advance().range;
         return p;
     }
-    if (check(TokenKind::KwTrue) || check(TokenKind::KwFalse)) {
+    if (check(TokenKind::KwTrue) || check(TokenKind::KwFalse))
+    {
         Token t = advance();
         p->kind = PatternKind::Bool;
         p->boolVal = (t.kind == TokenKind::KwTrue);
         p->range = t.range;
         return p;
     }
-    if (check(TokenKind::ByteLit)) {
+    if (check(TokenKind::ByteLit))
+    {
         Token t = advance();
         p->intStart = static_cast<KrustI128>(t.byteValue);
         p->range = t.range;
-        if (check(TokenKind::DotDot) || check(TokenKind::DotDotEq)) {
+        if (check(TokenKind::DotDot) || check(TokenKind::DotDotEq))
+        {
             p->isInclusive = (advance().kind == TokenKind::DotDotEq);
             p->kind = PatternKind::ByteRange;
-            if (!check(TokenKind::ByteLit)) {
+            if (!check(TokenKind::ByteLit))
+            {
                 diags_.error(DiagID::InvalidPattern, cur().range, "expected byte literal end of range pattern");
-            } else {
+            }
+            else
+            {
                 Token et = advance();
                 p->intEnd = static_cast<KrustI128>(et.byteValue);
                 p->range.end = et.range.end;
             }
-        } else {
+        }
+        else
+        {
             p->kind = PatternKind::Byte;
         }
         return p;
     }
-    if (check(TokenKind::Minus) || check(TokenKind::IntLit)) {
+    if (check(TokenKind::Minus) || check(TokenKind::IntLit))
+    {
         auto parseSignedInt = [&]() -> KrustI128 {
             bool neg = match(TokenKind::Minus);
-            if (!check(TokenKind::IntLit)) {
+            if (!check(TokenKind::IntLit))
+            {
                 diags_.error(DiagID::InvalidPattern, cur().range, "expected integer literal in pattern");
                 return 0;
             }
@@ -1522,16 +1874,20 @@ Pattern *Parser::parseSinglePattern() {
             return neg ? -v : v;
         };
         p->intStart = parseSignedInt();
-        if (check(TokenKind::DotDot) || check(TokenKind::DotDotEq)) {
+        if (check(TokenKind::DotDot) || check(TokenKind::DotDotEq))
+        {
             p->isInclusive = (advance().kind == TokenKind::DotDotEq);
             p->kind = PatternKind::IntRange;
             p->intEnd = parseSignedInt();
-        } else {
+        }
+        else
+        {
             p->kind = PatternKind::Int;
         }
         return p;
     }
-    if (check(TokenKind::Ident) && peek(1).kind == TokenKind::ColonColon && peek(2).kind == TokenKind::Ident) {
+    if (check(TokenKind::Ident) && peek(1).kind == TokenKind::ColonColon && peek(2).kind == TokenKind::Ident)
+    {
         Token eTok = advance();
         advance(); // ::
         Token vTok = advance();
@@ -1547,7 +1903,8 @@ Pattern *Parser::parseSinglePattern() {
     return p;
 }
 
-Expr *Parser::parseMatchExpr() {
+Expr *Parser::parseMatchExpr()
+{
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::Match;
     e->range.begin = cur().range.begin;
@@ -1555,7 +1912,8 @@ Expr *Parser::parseMatchExpr() {
     e->scrutinee = parseExpr(false);
     expect(TokenKind::LBrace, "'{'");
 
-    while (!check(TokenKind::RBrace) && !atEnd()) {
+    while (!check(TokenKind::RBrace) && !atEnd())
+    {
         MatchArm arm;
         arm.range.begin = cur().range.begin;
         arm.pattern = parsePattern();
@@ -1563,8 +1921,10 @@ Expr *Parser::parseMatchExpr() {
         arm.body = parseExpr(true);
         arm.range.end = arm.body ? arm.body->range.end : cur().range.end;
         e->arms.push_back(arm);
-        if (!match(TokenKind::Comma)) {
-            if (!isBlockLikeExpr(arm.body) && !check(TokenKind::RBrace)) {
+        if (!match(TokenKind::Comma))
+        {
+            if (!isBlockLikeExpr(arm.body) && !check(TokenKind::RBrace))
+            {
                 expect(TokenKind::Comma, "',' or '}'");
             }
         }
@@ -1574,19 +1934,22 @@ Expr *Parser::parseMatchExpr() {
     return e;
 }
 
-Expr *Parser::parseArrayExpr() {
+Expr *Parser::parseArrayExpr()
+{
     SourceLocation begin = advance().range.begin; // '['
     auto *e = ctx_.create<Expr>();
     e->range.begin = begin;
 
-    if (check(TokenKind::RBracket)) {
+    if (check(TokenKind::RBracket))
+    {
         e->kind = ExprKind::ArrayInit;
         e->range.end = advance().range.end;
         return e;
     }
 
     Expr *first = parseExpr(true);
-    if (match(TokenKind::Semi)) {
+    if (match(TokenKind::Semi))
+    {
         e->kind = ExprKind::ArrayRepeat;
         e->lhs = first;
         e->repeatCount = parseExpr(true);
@@ -1596,33 +1959,41 @@ Expr *Parser::parseArrayExpr() {
     }
 
     e->kind = ExprKind::ArrayInit;
-    if (first) e->elements.push_back(first);
-    while (match(TokenKind::Comma)) {
-        if (check(TokenKind::RBracket)) break;
+    if (first)
+        e->elements.push_back(first);
+    while (match(TokenKind::Comma))
+    {
+        if (check(TokenKind::RBracket))
+            break;
         Expr *el = parseExpr(true);
-        if (el) e->elements.push_back(el);
+        if (el)
+            e->elements.push_back(el);
     }
     e->range.end = cur().range.end;
     expect(TokenKind::RBracket, "']'");
     return e;
 }
 
-Expr *Parser::parseSizeOrAlignOf(ExprKind kind) {
+Expr *Parser::parseSizeOrAlignOf(ExprKind kind)
+{
     auto *e = ctx_.create<Expr>();
     e->kind = kind;
     e->range.begin = advance().range.begin; // sizeof / alignof
     expect(TokenKind::LParen, "'('");
 
     // Definitely a type if it starts with pointer/array/fn/extern/void/va_list/Self or ()
-    bool definiteType = cur().isAny(TokenKind::Star, TokenKind::KwConst, TokenKind::LBracket,
-                                    TokenKind::KwFn, TokenKind::KwExtern, TokenKind::KwVoid,
-                                    TokenKind::KwVaList, TokenKind::KwSelfType) ||
-                        (check(TokenKind::LParen) && peek(1).kind == TokenKind::RParen);
+    bool definiteType =
+        cur().isAny(TokenKind::Star, TokenKind::KwConst, TokenKind::LBracket, TokenKind::KwFn, TokenKind::KwExtern,
+                    TokenKind::KwVoid, TokenKind::KwVaList, TokenKind::KwSelfType) ||
+        (check(TokenKind::LParen) && peek(1).kind == TokenKind::RParen);
 
-    if (definiteType) {
+    if (definiteType)
+    {
         e->queryIsType = true;
         e->queryType = parseType();
-    } else if (check(TokenKind::Ident) && peek(1).kind == TokenKind::RParen) {
+    }
+    else if (check(TokenKind::Ident) && peek(1).kind == TokenKind::RParen)
+    {
         // Ambiguous single identifier (e.g. sizeof(Timespec) vs sizeof(storage)):
         // Save both representations so Sema resolves against Type vs Value namespaces.
         Token idTok = cur();
@@ -1636,39 +2007,55 @@ Expr *Parser::parseSizeOrAlignOf(ExprKind kind) {
         pe->path.push_back(std::move(seg));
         e->queryExpr = pe;
         e->queryIsType = false;
-    } else if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Lt) {
+    }
+    else if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Lt)
+    {
         // Probe ahead: only parse as generic type if a matching closing '>' precedes ')'
         int depth = 0;
         size_t scan = pos_ + 1;
         bool looksLikeGenericType = false;
-        while (scan < tokens_.size()) {
+        while (scan < tokens_.size())
+        {
             TokenKind sk = tokens_[scan].kind;
-            if (sk == TokenKind::Lt) ++depth;
-            else if (sk == TokenKind::Gt) {
+            if (sk == TokenKind::Lt)
+                ++depth;
+            else if (sk == TokenKind::Gt)
+            {
                 --depth;
-                if (depth == 0) {
+                if (depth == 0)
+                {
                     looksLikeGenericType = (scan + 1 < tokens_.size() && tokens_[scan + 1].kind == TokenKind::RParen);
                     break;
                 }
-            } else if (sk == TokenKind::Shr) {
+            }
+            else if (sk == TokenKind::Shr)
+            {
                 depth -= 2;
-                if (depth <= 0) {
+                if (depth <= 0)
+                {
                     looksLikeGenericType = (scan + 1 < tokens_.size() && tokens_[scan + 1].kind == TokenKind::RParen);
                     break;
                 }
-            } else if (sk == TokenKind::Semi || sk == TokenKind::LBrace || sk == TokenKind::Eof) {
+            }
+            else if (sk == TokenKind::Semi || sk == TokenKind::LBrace || sk == TokenKind::Eof)
+            {
                 break;
             }
             ++scan;
         }
-        if (looksLikeGenericType) {
+        if (looksLikeGenericType)
+        {
             e->queryIsType = true;
             e->queryType = parseType();
-        } else {
+        }
+        else
+        {
             e->queryIsType = false;
             e->queryExpr = parseExpr(true);
         }
-    } else {
+    }
+    else
+    {
         e->queryIsType = false;
         e->queryExpr = parseExpr(true);
     }
@@ -1678,16 +2065,20 @@ Expr *Parser::parseSizeOrAlignOf(ExprKind kind) {
     return e;
 }
 
-Expr *Parser::parseOffsetOf() {
+Expr *Parser::parseOffsetOf()
+{
     auto *e = ctx_.create<Expr>();
     e->kind = ExprKind::OffsetOf;
     e->range.begin = advance().range.begin; // offsetof
     expect(TokenKind::LParen, "'('");
     e->queryType = parseType();
     expect(TokenKind::Comma, "','");
-    if (!check(TokenKind::Ident)) {
+    if (!check(TokenKind::Ident))
+    {
         diags_.error(DiagID::ExpectedIdent, cur().range, "expected field name in offsetof");
-    } else {
+    }
+    else
+    {
         Token ft = advance();
         e->offsetofField = std::string(ft.spelling);
         e->memberRange = ft.range;
@@ -1697,21 +2088,27 @@ Expr *Parser::parseOffsetOf() {
     return e;
 }
 
-Expr *Parser::parseVaIntrinsic(ExprKind kind) {
+Expr *Parser::parseVaIntrinsic(ExprKind kind)
+{
     auto *e = ctx_.create<Expr>();
     e->kind = kind;
     e->range.begin = advance().range.begin;
-    if (kind == ExprKind::VaArg) {
-        if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt) {
+    if (kind == ExprKind::VaArg)
+    {
+        if (check(TokenKind::ColonColon) && peek(1).kind == TokenKind::Lt)
+        {
             e->genericArgs = parseTurbofish();
-        } else {
+        }
+        else
+        {
             diags_.error(DiagID::InvalidVaIntrinsic, cur().range,
                          "va_arg requires explicit type turbofish: va_arg::<T>(&ap)");
         }
     }
     expect(TokenKind::LParen, "'('");
     e->lhs = parseExpr(true);
-    if (kind == ExprKind::VaStart || kind == ExprKind::VaCopy) {
+    if (kind == ExprKind::VaStart || kind == ExprKind::VaCopy)
+    {
         expect(TokenKind::Comma, "','");
         e->rhs = parseExpr(true);
     }

@@ -39,6 +39,7 @@ private:
     ImportDecl *parseImportDecl(std::vector<Attribute> attrs);
     StructDecl *parseStructDecl(std::vector<Attribute> attrs);
     UnionDecl *parseUnionDecl(std::vector<Attribute> attrs);
+    void parseRecordFields(std::vector<FieldDecl> &outFields, const char *errMsg);
     EnumDecl *parseEnumDecl(std::vector<Attribute> attrs);
     TypeAliasDecl *parseTypeAliasDecl(std::vector<Attribute> attrs);
     ConstDecl *parseConstDecl(std::vector<Attribute> attrs);
@@ -94,6 +95,7 @@ private:
     FileID fileID_;
     ASTContext &ctx_;
     DiagnosticsEngine &diags_;
+    uint32_t anonCounter_ = 0;
 };
 
 } // namespace krust

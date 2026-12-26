@@ -31,6 +31,9 @@ ident_cont      = ident_start | digit ;
 
 ident           = ident_start , { ident_cont } ;
                   (* excluding reserved keywords *)
+raw_ident       = "r#" , ident_start , { ident_cont } ;
+                  (* accepted anywhere an ident is valid; bypasses keywords and
+                     strips the "r#" prefix for C field/symbol names *)
 
 int_suffix      = "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
                 | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" ;
@@ -89,13 +92,13 @@ attr_arg        = ident , [ attr_args ]
 attr_value      = string_lit | int_literal | ident ;
 
 (* Supported standard attributes:
- *   #[repr(C)]
- *   #[align(N)]             -- N must be a power of 2
- *   #[packed] | #[packed(N)]
+ *   #[repr(C)]              -- structs, unions, enums, and anonymous records
+ *   #[align(N)]             -- N must be a power of 2 (records and fields)
+ *   #[packed] | #[packed(N)]-- N must be a power of 2 (records and fields)
  *   #[local]                -- internal linkage (file scope)
  *   #[thread_local]         -- thread-local storage
  *   #[link("libname")]      -- linker library on extern "C" block
- *   #[export_name = "sym"]  -- explicit symbol/link name
+ *   #[export_name = "sym"]  -- explicit symbol/link name (alias: link_name)
  *   #[inline] | #[no_inline]
  *)
 
@@ -112,19 +115,29 @@ generic_args    = "<" , [ generic_arg , { "," , generic_arg } , [ "," ] ] , ">" 
 generic_arg     = const_arg_expr | type ;
                   (* Disambiguation: types start with type keywords, '*',
                    * 'const', '[', 'fn', 'extern', '(', or type identifier;
-                   * literals, unary '-', and '{ expr }' parse as const args. *)
+                   * literals, unary '-', and '{ expr }' (single tail expr)
+                   * parse as const args. *)
 
 turbofish       = "::" , generic_args ;
 
 (* --- Aggregate & Nominal Declarations ------------------------------------- *)
 
-struct_decl     = "struct" , ident , [ generic_params ] , "{" ,
-                  [ field_decl , { "," , field_decl } , [ "," ] ] , "}" ;
+struct_decl     = "struct" , ( ident | raw_ident ) , [ generic_params ] ,
+                  ( ";" | record_body ) ;
 
-union_decl      = "union" , ident , [ generic_params ] , "{" ,
-                  field_decl , { "," , field_decl } , [ "," ] , "}" ;
+union_decl      = "union" , ( ident | raw_ident ) , [ generic_params ] ,
+                  ( ";" | record_body ) ;
 
-field_decl      = { attribute } , ident , ":" , type ;
+record_body     = "{" , { record_field } , "}" ;
+record_field    = { attribute } , ( anon_struct_decl , [ "," ]
+                                  | anon_union_decl , [ "," ]
+                                  | field_decl , [ "," ] ) ;
+                  (* Comma is required between consecutive named fields and
+                     optional after anonymous nested struct/union blocks. *)
+anon_struct_decl = "struct" , record_body ;
+anon_union_decl  = "union" , record_body ;
+
+field_decl      = ( ident | raw_ident ) , ":" , type ;
 
 enum_decl       = "enum" , ident , ":" , int_type , "{" ,
                   enum_variant , { "," , enum_variant } , [ "," ] , "}" ;
@@ -248,10 +261,12 @@ unary_expr      = ( "-" | "!" | "*" | "&" ) , unary_expr
                 | postfix_expr ;
 
 postfix_expr    = primary_expr , { postfix_op } ;
-postfix_op      = "." , ident , [ turbofish ] , [ call_args ]
-                | "->" , ident , [ turbofish ] , [ call_args ]
+postfix_op      = "." , ( ident | raw_ident ) , [ turbofish ] , [ call_args ]
+                | "->" , ( ident | raw_ident ) , [ turbofish ] , [ call_args ]
                 | "[" , expr , "]"
                 | call_args ;
+                  (* When no method matches, `.field(args)` / `->field(args)`
+                     also calls a function-pointer field directly. *)
 
 call_args       = "(" , [ expr , { "," , expr } , [ "," ] ] , ")" ;
 
@@ -278,6 +293,8 @@ primary_expr    = int_literal
                 | path_or_struct_expr ;
 
 null_expr       = "null" , [ turbofish , "(" , ")" | "(" , ")" ] ;
+                  (* Untyped `null` / `null()` infers both pointer (`*T`,
+                     `const *T`) and function-pointer (`FnPtr`) types. *)
 sizeof_expr     = "sizeof" , "(" , ( type | expr ) , ")" ;
 alignof_expr    = "alignof" , "(" , ( type | expr ) , ")" ;
 offsetof_expr   = "offsetof" , "(" , type , "," , ident , ")" ;

@@ -1,13 +1,14 @@
-#include "test_harness.h"
 #include "krust/AST/ASTContext.h"
 #include "krust/Basic/TargetInfo.h"
 #include "krust/Lex/Lexer.h"
 #include "krust/Parse/Parser.h"
 #include "krust/Sema/Sema.h"
+#include "test_harness.h"
 
 using namespace krust;
 
-struct SemaResult {
+struct SemaResult
+{
     SourceManager sm;
     TargetInfo target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     std::unique_ptr<DiagnosticsEngine> diags;
@@ -19,7 +20,8 @@ struct SemaResult {
 };
 
 static std::unique_ptr<SemaResult> analyzeCode(const std::string &src,
-                                               const std::string &triple = "x86_64-unknown-linux-gnu") {
+                                               const std::string &triple = "x86_64-unknown-linux-gnu")
+{
     auto r = std::make_unique<SemaResult>();
     r->target = TargetInfo::fromTripleString(triple);
     auto c = std::make_unique<StoredDiagnosticConsumer>();
@@ -35,7 +37,8 @@ static std::unique_ptr<SemaResult> analyzeCode(const std::string &src,
     return r;
 }
 
-KTEST(layout_repr_c_padding_and_align) {
+KTEST(layout_repr_c_padding_and_align)
+{
     auto r = analyzeCode(R"(
         #[repr(C)]
         struct Padded { a: u8, b: u32, c: u8 }
@@ -71,7 +74,8 @@ KTEST(layout_repr_c_padding_and_align) {
     KASSERT_EQ(u->layout.fieldOffsets[1], 0ULL);
 }
 
-KTEST(layout_va_list_targets) {
+KTEST(layout_va_list_targets)
+{
     auto x64 = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     auto arm64 = TargetInfo::fromTripleString("aarch64-unknown-linux-gnu");
     auto win64 = TargetInfo::fromTripleString("x86_64-pc-windows-msvc");
@@ -82,17 +86,21 @@ KTEST(layout_va_list_targets) {
     KASSERT_EQ(win64.vaListSize(), 8ULL);
 }
 
-KTEST(sema_rejects_recursive_struct) {
+KTEST(sema_rejects_recursive_struct)
+{
     auto r = analyzeCode("struct Node { next: Node }");
     KASSERT(!r->ok);
     bool found = false;
-    for (const auto &d : r->consumer->diagnostics()) {
-        if (d.id == DiagID::RecursiveType) found = true;
+    for (const auto &d : r->consumer->diagnostics())
+    {
+        if (d.id == DiagID::RecursiveType)
+            found = true;
     }
     KASSERT(found);
 }
 
-KTEST(sema_allows_self_referential_ptr_struct) {
+KTEST(sema_allows_self_referential_ptr_struct)
+{
     auto r = analyzeCode("struct Node { val: i32, next: *Node }");
     KASSERT(r->ok);
     auto *sd = r->tu->decls[0]->structDecl;
@@ -100,7 +108,8 @@ KTEST(sema_allows_self_referential_ptr_struct) {
     KASSERT_EQ(sd->layout.align, 8ULL);
 }
 
-KTEST(sema_rejects_impl_on_union_and_enum) {
+KTEST(sema_rejects_impl_on_union_and_enum)
+{
     auto r = analyzeCode(R"(
         union U { a: i32 }
         impl U { fn f(self) {} }
@@ -109,13 +118,16 @@ KTEST(sema_rejects_impl_on_union_and_enum) {
     )");
     KASSERT(!r->ok);
     int hits = 0;
-    for (const auto &d : r->consumer->diagnostics()) {
-        if (d.id == DiagID::ImplOnNonStruct) ++hits;
+    for (const auto &d : r->consumer->diagnostics())
+    {
+        if (d.id == DiagID::ImplOnNonStruct)
+            ++hits;
     }
     KASSERT_EQ(hits, 2);
 }
 
-KTEST(sema_rejects_const_ptr_write_and_wrong_dot_arrow) {
+KTEST(sema_rejects_const_ptr_write_and_wrong_dot_arrow)
+{
     auto r = analyzeCode(R"(
         struct S { x: i32 }
         fn f(p: const *S, q: *S) {
@@ -125,21 +137,28 @@ KTEST(sema_rejects_const_ptr_write_and_wrong_dot_arrow) {
     )");
     KASSERT(!r->ok);
     bool sawConst = false, sawArrow = false;
-    for (const auto &d : r->consumer->diagnostics()) {
-        if (d.id == DiagID::CannotModifyConstPtr) sawConst = true;
-        if (d.id == DiagID::UseArrowForPointer) sawArrow = true;
+    for (const auto &d : r->consumer->diagnostics())
+    {
+        if (d.id == DiagID::CannotModifyConstPtr)
+            sawConst = true;
+        if (d.id == DiagID::UseArrowForPointer)
+            sawArrow = true;
     }
     KASSERT(sawConst && sawArrow);
 }
 
-KTEST(sema_rejects_behavioral_inference_in_generic) {
+KTEST(sema_rejects_behavioral_inference_in_generic)
+{
     auto r = analyzeCode("fn add<T>(a: T, b: T) -> T { a + b }");
     KASSERT(!r->ok);
     bool found = false;
-    for (const auto &d : r->consumer->diagnostics()) {
-        if (d.id == DiagID::GenericOpUnsupported) found = true;
+    for (const auto &d : r->consumer->diagnostics())
+    {
+        if (d.id == DiagID::GenericOpUnsupported)
+            found = true;
     }
     KASSERT(found);
 }
 
-void registerSemaLayoutTests() {}
+void registerSemaLayoutTests()
+{}

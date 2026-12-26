@@ -1,0 +1,8 @@
+// EXPECT_ERR: E0215
+
+struct OpaqueHandle;
+
+fn bad(p: *OpaqueHandle) -> i32 {
+    let _ = *p;
+    0
+}

@@ -1,16 +1,17 @@
-#include "test_harness.h"
 #include "krust/AST/ASTContext.h"
 #include "krust/AST/ASTPrinter.h"
 #include "krust/AST/RecursiveASTVisitor.h"
 #include "krust/Basic/TargetInfo.h"
 #include "krust/Lex/Lexer.h"
 #include "krust/Parse/Parser.h"
+#include "test_harness.h"
 
 #include <sstream>
 
 using namespace krust;
 
-struct ParseResult {
+struct ParseResult
+{
     SourceManager sm;
     TargetInfo target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     std::unique_ptr<DiagnosticsEngine> diags;
@@ -19,7 +20,8 @@ struct ParseResult {
     TranslationUnit *tu = nullptr;
 };
 
-static std::unique_ptr<ParseResult> parseCode(const std::string &src) {
+static std::unique_ptr<ParseResult> parseCode(const std::string &src)
+{
     auto r = std::make_unique<ParseResult>();
     auto c = std::make_unique<StoredDiagnosticConsumer>();
     r->consumer = c.get();
@@ -32,7 +34,8 @@ static std::unique_ptr<ParseResult> parseCode(const std::string &src) {
     return r;
 }
 
-KTEST(parser_nested_generics_and_const_ptr) {
+KTEST(parser_nested_generics_and_const_ptr)
+{
     auto r = parseCode(R"(
         struct Box<T> { val: T }
         struct Ring<T, const N: usize> { slots: [T; N] }
@@ -52,7 +55,8 @@ KTEST(parser_nested_generics_and_const_ptr) {
     KASSERT(ty->pointee->kind == TypeExprKind::ConstPtr);
 }
 
-KTEST(parser_rejects_invalid_receivers) {
+KTEST(parser_rejects_invalid_receivers)
+{
     auto r1 = parseCode("struct S { x: i32 } impl S { fn bad(&self) {} }");
     KASSERT(r1->diags->hasErrors());
     KASSERT(r1->consumer->diagnostics()[0].id == DiagID::InvalidReceiver);
@@ -62,13 +66,19 @@ KTEST(parser_rejects_invalid_receivers) {
     KASSERT(r2->consumer->diagnostics()[0].id == DiagID::InvalidReceiver);
 }
 
-KTEST(parser_ast_visitor_and_printer) {
+KTEST(parser_ast_visitor_and_printer)
+{
     auto r = parseCode("fn add(a: i32, b: i32) -> i32 { a + b }");
     KASSERT(!r->diags->hasErrors());
 
-    struct CountingVisitor : RecursiveASTVisitor<CountingVisitor> {
+    struct CountingVisitor : RecursiveASTVisitor<CountingVisitor>
+    {
         int exprs = 0;
-        bool visitExpr(Expr *) { ++exprs; return true; }
+        bool visitExpr(Expr *)
+        {
+            ++exprs;
+            return true;
+        }
     };
     CountingVisitor v;
     v.traverseTranslationUnit(r->tu);
@@ -80,9 +90,11 @@ KTEST(parser_ast_visitor_and_printer) {
     KASSERT(oss.str().find("FnDecl add") != std::string::npos);
 }
 
-KTEST(parser_chained_cmp_rejected) {
+KTEST(parser_chained_cmp_rejected)
+{
     auto r = parseCode("fn f(a: i32, b: i32, c: i32) -> bool { a < b < c }");
     KASSERT(r->diags->hasErrors());
 }
 
-void registerParserTests() {}
+void registerParserTests()
+{}

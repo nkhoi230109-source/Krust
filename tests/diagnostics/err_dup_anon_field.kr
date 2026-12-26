@@ -1,0 +1,9 @@
+// EXPECT_ERR: E0209
+
+struct DupAnon {
+    x: i32,
+    union {
+        x: f32,
+        y: i64,
+    }
+}

@@ -1,0 +1,17 @@
+// KRUST_FLAGS: -O0
+// CHECK: declare void @touch(ptr)
+// CHECK: store ptr null, ptr %p, align 8
+// CHECK_NOT: %S9OpaqueCtx = type {
+
+struct OpaqueCtx;
+
+#[link("c")]
+extern "C" {
+    fn touch(c: *OpaqueCtx);
+}
+
+fn main() -> i32 {
+    let p: *OpaqueCtx = null;
+    touch(p);
+    0
+}

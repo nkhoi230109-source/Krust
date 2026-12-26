@@ -137,6 +137,7 @@ struct Type {
     bool isUnion() const { return kind == TypeKind::Union; }
     bool isEnum() const { return kind == TypeKind::Enum; }
     bool isAggregate() const { return isStruct() || isUnion(); }
+    bool isOpaqueAggregate() const;
     bool isGenericParam() const { return kind == TypeKind::GenericParam; }
     bool isTypeVar() const { return kind == TypeKind::TypeVar; }
 

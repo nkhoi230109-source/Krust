@@ -232,6 +232,7 @@ struct FieldInit {
     SourceRange range;
     Expr *value = nullptr;
     uint32_t resolvedFieldIdx = 0;
+    std::vector<uint32_t> resolvedFieldPath; // populated when targeting nested anonymous aggregate field
 };
 
 struct MatchArm {
@@ -305,6 +306,9 @@ struct Expr {
     BindingKind bindingKind = BindingKind::None;
     const void *resolvedDecl = nullptr;
     uint32_t resolvedIndex = 0;          // field idx or enum variant idx
+    std::vector<uint32_t> resolvedIndexPath; // full path for flattened anonymous aggregate field
+    bool isFieldCall = false;            // obj.cb(args) / ptr->cb(args) invoking a FnPtr field
+    TypePtr resolvedFieldFnType = nullptr;
     BuiltinMethodKind builtinMethod = BuiltinMethodKind::None;
     std::string resolvedCalleeSymbol;    // mangled symbol for monomorphized fn/method
     const FnDecl *resolvedFnInst = nullptr;
@@ -384,10 +388,14 @@ enum class DeclKind {
 
 struct FieldDecl {
     std::vector<Attribute> attrs;
+    DeclAttrs parsedAttrs;
     std::string name;
     SourceRange range;
     TypeExpr *type = nullptr;
     TypePtr resolvedType = nullptr;
+    bool isAnonymous = false;
+    StructDecl *anonStruct = nullptr;
+    UnionDecl *anonUnion = nullptr;
 };
 
 struct EnumVariantDecl {
@@ -405,6 +413,8 @@ struct StructDecl {
     SourceRange nameRange;
     std::vector<GenericParam> genericParams;
     std::vector<FieldDecl> fields;
+    bool isOpaque = false;
+    bool isAnonymous = false;
     bool isGeneric() const { return !genericParams.empty(); }
     // Resolved for non-generic structs
     RecordLayout layout;
@@ -420,6 +430,8 @@ struct UnionDecl {
     SourceRange nameRange;
     std::vector<GenericParam> genericParams;
     std::vector<FieldDecl> fields;
+    bool isOpaque = false;
+    bool isAnonymous = false;
     bool isGeneric() const { return !genericParams.empty(); }
     RecordLayout layout;
     bool layoutComputed = false;

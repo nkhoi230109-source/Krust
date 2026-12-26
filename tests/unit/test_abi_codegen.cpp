@@ -1,4 +1,3 @@
-#include "test_harness.h"
 #include "krust/AST/ASTContext.h"
 #include "krust/Basic/TargetInfo.h"
 #include "krust/CodeGen/CodeGen.h"
@@ -6,10 +5,12 @@
 #include "krust/Lex/Lexer.h"
 #include "krust/Parse/Parser.h"
 #include "krust/Sema/Sema.h"
+#include "test_harness.h"
 
 using namespace krust;
 
-KTEST(abi_sysv_x86_64_classification) {
+KTEST(abi_sysv_x86_64_classification)
+{
     SourceManager sm;
     auto target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     DiagnosticsEngine diags(sm, std::make_unique<StoredDiagnosticConsumer>());
@@ -39,7 +40,8 @@ KTEST(abi_sysv_x86_64_classification) {
     KASSERT(rBig.kind == ABIArgInfo::Kind::IndirectSRet);
 }
 
-KTEST(codegen_verifies_ir_and_optimizes) {
+KTEST(codegen_verifies_ir_and_optimizes)
+{
     SourceManager sm;
     auto target = TargetInfo::host();
     DiagnosticsEngine diags(sm, std::make_unique<StoredDiagnosticConsumer>());
@@ -64,7 +66,8 @@ KTEST(codegen_verifies_ir_and_optimizes) {
     KASSERT(ir.find("ret i32 42") != std::string::npos); // LLVM O2 folded it!
 }
 
-KTEST(abi_sysv_packed_noclass_regstate_and_ext) {
+KTEST(abi_sysv_packed_noclass_regstate_and_ext)
+{
     SourceManager sm;
     auto target = TargetInfo::fromTripleString("x86_64-unknown-linux-gnu");
     DiagnosticsEngine diags(sm, std::make_unique<StoredDiagnosticConsumer>());
@@ -113,7 +116,8 @@ KTEST(abi_sysv_packed_noclass_regstate_and_ext) {
     KASSERT(ir.find("signext") != std::string::npos);
 }
 
-KTEST(abi_win64_aggregate_classification) {
+KTEST(abi_win64_aggregate_classification)
+{
     SourceManager sm;
     auto target = TargetInfo::fromTripleString("x86_64-pc-windows-msvc");
     DiagnosticsEngine diags(sm, std::make_unique<StoredDiagnosticConsumer>());
@@ -147,4 +151,5 @@ KTEST(abi_win64_aggregate_classification) {
     KASSERT(r16.kind == ABIArgInfo::Kind::IndirectSRet);
 }
 
-void registerABICodeGenTests() {}
+void registerABICodeGenTests()
+{}

@@ -1,0 +1,14 @@
+// EXPECT_ERR: E0324
+
+struct BadAnonInit {
+    tag: u8,
+    union {
+        a: i32,
+        b: f64,
+    }
+}
+
+fn main() -> i32 {
+    let x = BadAnonInit { tag: 1u8, a: 2, b: 3.0 };
+    x.a
+}

@@ -17,6 +17,8 @@ public:
     uint64_t sizeOf(TypePtr ty, SourceRange useRange = {});
     uint64_t alignOf(TypePtr ty, SourceRange useRange = {});
     std::optional<RecordLayout> computeRecordLayout(TypePtr aggTy, SourceRange useRange = {});
+    bool findFieldOffset(TypePtr aggTy, const std::string &name, uint64_t &outOffset,
+                         SourceRange useRange = {});
     TypePtr substituteFieldType(TypePtr ty, const std::vector<GenericParam> &params,
                                 const std::vector<GenericArgVal> &args);
 
@@ -33,8 +35,8 @@ private:
 
     TypeContext &types_;
     DiagnosticsEngine &diags_;
-    std::unordered_map<std::string, RecordLayout> cache_;
-    std::unordered_set<std::string> visiting_;
+    std::unordered_map<TypePtr, RecordLayout> cache_;
+    std::unordered_set<TypePtr> visiting_;
 };
 
 } // namespace krust

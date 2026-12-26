@@ -29,6 +29,7 @@ private:
     }
 
     Token lexIdentifierOrKeyword(uint32_t start);
+    Token lexRawIdentifier(uint32_t start);
     Token lexNumber(uint32_t start);
     Token lexString(uint32_t start, bool isCString);
     Token lexByteLiteral(uint32_t start);

@@ -1,21 +1,24 @@
-#include "test_harness.h"
 #include "krust/Basic/Diagnostic.h"
 #include "krust/Basic/SourceManager.h"
 #include "krust/Lex/Lexer.h"
+#include "test_harness.h"
 
 using namespace krust;
 
-static std::vector<Token> lexCode(const std::string &code, StoredDiagnosticConsumer **outConsumer = nullptr) {
+static std::vector<Token> lexCode(const std::string &code, StoredDiagnosticConsumer **outConsumer = nullptr)
+{
     static SourceManager sm;
     auto fid = sm.addMemoryBuffer("test.kr", code);
     auto consumer = std::make_unique<StoredDiagnosticConsumer>();
-    if (outConsumer) *outConsumer = consumer.get();
+    if (outConsumer)
+        *outConsumer = consumer.get();
     DiagnosticsEngine diags(sm, std::move(consumer));
     Lexer lex(fid, sm, diags);
     return lex.lexAll();
 }
 
-KTEST(lexer_keywords_and_punctuators) {
+KTEST(lexer_keywords_and_punctuators)
+{
     auto toks = lexCode("fn main() -> i32 { let x = 0; x += 1; a->b; Foo::<u8>::bar; #[repr(C)] ... ..= }");
     KASSERT(toks.size() > 20);
     KASSERT(toks[0].is(TokenKind::KwFn));
@@ -23,17 +26,24 @@ KTEST(lexer_keywords_and_punctuators) {
     KASSERT(toks[4].is(TokenKind::Arrow));
     bool foundPlusEq = false, foundColonColon = false, foundHashLBrack = false;
     bool foundEllipsis = false, foundDotDotEq = false;
-    for (const auto &t : toks) {
-        if (t.is(TokenKind::PlusEq)) foundPlusEq = true;
-        if (t.is(TokenKind::ColonColon)) foundColonColon = true;
-        if (t.is(TokenKind::HashLBrack)) foundHashLBrack = true;
-        if (t.is(TokenKind::Ellipsis)) foundEllipsis = true;
-        if (t.is(TokenKind::DotDotEq)) foundDotDotEq = true;
+    for (const auto &t : toks)
+    {
+        if (t.is(TokenKind::PlusEq))
+            foundPlusEq = true;
+        if (t.is(TokenKind::ColonColon))
+            foundColonColon = true;
+        if (t.is(TokenKind::HashLBrack))
+            foundHashLBrack = true;
+        if (t.is(TokenKind::Ellipsis))
+            foundEllipsis = true;
+        if (t.is(TokenKind::DotDotEq))
+            foundDotDotEq = true;
     }
     KASSERT(foundPlusEq && foundColonColon && foundHashLBrack && foundEllipsis && foundDotDotEq);
 }
 
-KTEST(lexer_numbers_bases_and_suffixes) {
+KTEST(lexer_numbers_bases_and_suffixes)
+{
     auto toks = lexCode("42 1_000_000 0xFF 0o755 0b1010 7u64 3.14f32 1e-3");
     KASSERT_EQ(static_cast<uint64_t>(toks[0].intValue), 42ULL);
     KASSERT_EQ(static_cast<uint64_t>(toks[1].intValue), 1000000ULL);
@@ -46,7 +56,8 @@ KTEST(lexer_numbers_bases_and_suffixes) {
     KASSERT(toks[7].is(TokenKind::FloatLit));
 }
 
-KTEST(lexer_cstrings_bytes_and_escapes) {
+KTEST(lexer_cstrings_bytes_and_escapes)
+{
     auto toks = lexCode("c\"hello\\n\\x41\\0world\" b'\\n' b'Z'");
     KASSERT(toks[0].is(TokenKind::CStringLit));
     KASSERT_EQ(toks[0].decodedString.size(), 13ULL);
@@ -57,7 +68,8 @@ KTEST(lexer_cstrings_bytes_and_escapes) {
     KASSERT(toks[2].is(TokenKind::ByteLit) && toks[2].byteValue == 'Z');
 }
 
-KTEST(lexer_nested_comments) {
+KTEST(lexer_nested_comments)
+{
     auto toks = lexCode("a /* outer /* inner */ still comment */ b // line comment\nc");
     KASSERT_EQ(toks.size(), 4ULL); // a, b, c, eof
     KASSERT_EQ(toks[0].spelling, std::string_view("a"));
@@ -65,7 +77,8 @@ KTEST(lexer_nested_comments) {
     KASSERT_EQ(toks[2].spelling, std::string_view("c"));
 }
 
-KTEST(lexer_error_unterminated_string) {
+KTEST(lexer_error_unterminated_string)
+{
     SourceManager sm;
     auto fid = sm.addMemoryBuffer("err.kr", "let s = c\"unterminated");
     auto consumer = std::make_unique<StoredDiagnosticConsumer>();
@@ -78,4 +91,5 @@ KTEST(lexer_error_unterminated_string) {
     KASSERT(raw->diagnostics()[0].id == DiagID::UnterminatedString);
 }
 
-void registerLexerTests() {}
+void registerLexerTests()
+{}

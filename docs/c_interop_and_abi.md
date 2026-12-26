@@ -23,6 +23,9 @@ extern "C" {
 
 - `#[link("m")]`, `#[link("pthread")]`, `#[link("dl")]`, and `#[link("SDL3")]` automatically append `-lm`, `-lpthread`, `-ldl`, and `-lSDL3` when `krustc` invokes the linker (deduplicated automatically).
 - `extern static` declares a reference to an external variable without emitting storage.
+- **Opaque handles**: declare forward-declared C structs/unions directly with `struct SSL_CTX;` or `union Foo;` (no dummy `_opaque: u8` field required). `*SSL_CTX` / `const *SSL_CTX` and `*self` methods in `impl SSL_CTX` are permitted; by-value usage is rejected (`E0215`). A forward declaration merges cleanly with a later concrete definition in the same translation unit.
+- **Raw identifiers**: use `r#type`, `r#match`, etc. to preserve exact C field and parameter names when they collide with Krust keywords.
+- **Anonymous nested records & field attributes**: anonymous `struct { ... }` / `union { ... }` blocks and field-level `#[align(N)]` / `#[packed]` / `#[packed(N)]` match GCC layout and precedence rules.
 - For pre-built C and POSIX bindings, see [libstd/README.md](file:///var/home/nkhoi/Projects/Krust/libstd/README.md).
 
 ---
@@ -74,7 +77,9 @@ extern "C" fn cmp_i32(a: const *void, b: const *void) -> i32 {
 
 For sentinel function pointers such as `SIG_DFL` / `SIG_IGN` / `SIG_ERR`, cast integers explicitly: `0isize as SigHandler`.
 
-See [tests/e2e/c_abi_interop.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e/c_abi_interop.kr) and [tests/e2e/c_helpers/interop_helper.c](file:///var/home/nkhoi/Projects/Krust/tests/e2e/c_helpers/interop_helper.c) for two-way C/Krust interop tests covering callbacks, exported symbols, and aggregates.
+Function pointer types are nullable: untyped `null` initializes, assigns to, and compares for equality (`==` / `!=`) with any function pointer type, including module-scope `static` tables (`static g_cb: QSortCmp = null;`). Function-pointer struct/union fields can also be invoked directly (`vt.op(x)` / `vt->op(x)`).
+
+See [tests/e2e/c_abi_interop.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e/c_abi_interop.kr), [tests/e2e/p0_ffi_features.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e/p0_ffi_features.kr), and [tests/e2e/c_helpers/interop_helper.c](file:///var/home/nkhoi/Projects/Krust/tests/e2e/c_helpers/interop_helper.c) for two-way C/Krust interop tests covering callbacks, exported symbols, opaque handles, anonymous records, field alignment overrides, and aggregates.
 
 ---
 
@@ -84,26 +89,39 @@ See [tests/e2e/c_abi_interop.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e
 
 `LayoutCalculator` ([lib/Sema/Layout.cpp](file:///var/home/nkhoi/Projects/Krust/lib/Sema/Layout.cpp)) calculates field offsets, padding, alignment, and total size identically to C:
 
-- **`#[repr(C)] struct`**: preserves declaration order, aligns each field to its natural alignment (capped by `#[packed]` / `#[packed(N)]`), and pads total size to the maximum alignment (raised by `#[align(N)]`).
+- **`#[repr(C)] struct`**: preserves declaration order, aligns each field to its natural alignment (capped by outer `#[packed]`/`#[packed(N)]` and field `#[packed]`/`#[packed(N)]`, then raised by field `#[align(N)]` matching GCC precedence), and pads total size to the maximum alignment (raised by record `#[align(N)]`).
 - **`#[repr(C)] union`**: all fields start at offset `0`; size equals max field size rounded up to max alignment.
-- **`CGModule`** emits packed LLVM structs with explicit `[N x i8]` padding fields so LLVM's physical layout matches `LayoutCalculator` byte-for-byte.
+- **Anonymous nested `struct` / `union`**: retain their own internal layout unless marked `#[packed]` themselves; outer `#[packed]` caps only their placement alignment (verified against GCC).
+- **`CGModule`** emits packed LLVM structs with explicit `[N x i8]` padding fields so LLVM's physical layout matches `LayoutCalculator` byte-for-byte. Field loads and stores propagate exact `resolvedAccessAlign` so unaligned `#[packed]` fields emit `align 1` instead of UB natural alignment.
 
 Both `libstd/` (`48/48` glibc checks) and `sdl3.kr` (`21/21` SDL 3.4.22 checks) are verified against the host headers at runtime in `e2e_tests`.
 
-### x86_64 System V Calling Convention (`TargetABI`)
+### x86_64 System V & Win64 Calling Convention (`TargetABI`)
 
-For `extern "C"` functions on x86_64 Linux/BSD, `TargetABI` ([lib/CodeGen/TargetABI.cpp](file:///var/home/nkhoi/Projects/Krust/lib/CodeGen/TargetABI.cpp)) classifies by-value aggregates into eightbytes matching Clang:
+For `extern "C"` functions on x86_64 Linux/BSD, `TargetABI` ([lib/CodeGen/TargetABI.cpp](file:///var/home/nkhoi/Projects/Krust/lib/CodeGen/TargetABI.cpp)) classifies by-value aggregates into eightbytes matching Clang/GCC:
 
 | Aggregate Shape | Parameter Passing | Return Passing |
 | :--- | :--- | :--- |
 | ≤ 8 bytes, `INTEGER` | Coerced to `i8`/`i16`/`i32`/`i64` | Coerced to `i8`/`i16`/`i32`/`i64` |
 | ≤ 8 bytes, `SSE` | Coerced to `float`/`double` | Coerced to `float`/`double` |
+| 9–16 bytes, single populated eightbyte (`NoClass` hi) | Coerced to single `loTy` (clamped `memcpy`) | Coerced to single `loTy` (clamped `memcpy`) |
 | 9–16 bytes, `INTEGER`/`SSE` pair | Coerced to `{ loTy, hiTy }` | Coerced to `{ loTy, hiTy }` |
-| > 16 bytes or `MEMORY` | Hidden pointer with `byval(T)` + `align` | Hidden first pointer with `sret(T)` + `align` |
+| > 16 bytes, unaligned/`#[packed]` field, or `MEMORY` | Hidden pointer with `byval(T)` + `align` | Hidden first pointer with `sret(T)` + `align` |
 
-Example verified in `tests/unit/test_abi_codegen.cpp` and `tests/e2e/c_abi_interop.kr`:
+Additional System V AMD64 rules enforced identically on caller and callee:
+- **Byte-range classification**: fields spanning the eightbyte boundary (bytes 7–8) classify into both `lo` and `hi`.
+- **Unaligned field detection (`hasUnalignedField`)**: any unaligned field inside a struct, union, or array forces the whole aggregate to `MEMORY` (`byval`/`sret`); a `#[packed]` struct whose fields remain naturally aligned stays in registers.
+- **Atomic register allocation (`SysVRegState`)**: tracks `freeIntRegs = 6` and `freeSSERegs = 8` (decrementing `freeIntRegs` for `sret`). If an aggregate does not fit completely in the remaining registers, the entire aggregate passes on the stack (`byval`).
+- **Clamped coercion `memcpy`**: odd-sized and padded aggregates copy `min(sizeof(T), storeSize(coerceType))` bytes through a zero-initialized temp slot to prevent stack over-reads/overwrites.
+- **Scalar integer extensions**: `bool`/`i8`/`u8`/`i16`/`u16` and narrow-underlying-type enums emit `zeroext` / `signext` attributes on `extern "C"` declarations and calls.
+- **Win64 aggregate classification**: aggregates of size `1`/`2`/`4`/`8` bytes coerce to `i8`/`i16`/`i32`/`i64`; all other sizes use `IndirectByVal`/`IndirectSRet` (unit-tested; execution pending Windows CI).
+
+Verified in [test_abi_codegen.cpp](file:///var/home/nkhoi/Projects/Krust/tests/unit/test_abi_codegen.cpp), [c_abi_interop.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e/c_abi_interop.kr), and [sysv_abi_stress.kr](file:///var/home/nkhoi/Projects/Krust/tests/e2e/sysv_abi_stress.kr):
 - `SmallPair { a: i32, b: i32 }` (8 B) → coerced to `i64`.
+- `Tiny3 { a: u8, b: u8, c: u8 }` (3 B) → coerced to `i32` with safe 3-byte `memcpy`.
+- `Aligned16Pad { a: u64 }` (`#[align(16)]`, 16 B) → coerced to single `i64` (empty `hi` eightbyte dropped).
 - `MixedPair { x: i64, y: f64 }` (16 B) → coerced to `{ i64, double }`.
+- `Packed9 { a: u8, b: u64 }` (`#[packed]`, 9 B) → `byval` / `sret` (`MEMORY`).
 - `BigStruct { v: [i64; 4] }` (32 B) → `byval` parameter / `sret` return.
 
 ---
@@ -112,15 +130,15 @@ Example verified in `tests/unit/test_abi_codegen.cpp` and `tests/e2e/c_abi_inter
 
 | Target | `va_list` Layout | Size / Align | Lowering |
 | :--- | :--- | :--- | :--- |
-| `x86_64` System V | `{ u32 gp_offset, u32 fp_offset, *void overflow_arg_area, *void reg_save_area }` | 24 B / 8 B | `llvm.va_start`/`va_copy`/`va_end` + full SysV `va_arg` IR branching (`gp_offset <= 40`, `fp_offset <= 160`, fallback to `overflow_arg_area`). |
+| `x86_64` System V | `{ u32 gp_offset, u32 fp_offset, *void overflow_arg_area, *void reg_save_area }` | 24 B / 8 B | `llvm.va_start`/`va_copy`/`va_end` + exact SysV `va_arg` IR lowering: single GP/SSE (including safe 8-byte copy when `size > 8` due to padding), two-GP (`gp_offset <= 32`, step `16`), two-SSE (`fp_offset <= 144`, step `32`, 16-byte XMM slot stride), mixed GP+SSE 16B pairs, and overflow stack fallback (`overflow_arg_area`) with load align capped at `min(8, max(1, alignOf(T)))`. |
 | `aarch64` AAPCS64 | `{ *void __stack, *void __gr_top, *void __vr_top, i32 __gr_offs, i32 __vr_offs }` | 32 B / 8 B | Target layout defined in `TargetInfo`/`TargetABI`; uses LLVM `va_arg` fallback (full register-area lowering not yet implemented). |
 | `x86_64` Win64 | `*u8` | 8 B / 8 B | Target layout defined in `TargetInfo`/`TargetABI`; uses LLVM `va_arg` fallback. |
 
 When passing `ap` to C functions such as `vsnprintf(buf, size, fmt, &ap)`, `&ap` lowers to LLVM `ptr` matching C's `va_list[1]` array decay on x86_64 SysV.
 
 Default argument promotions are inserted automatically at variadic call sites:
-- `bool`, `i8`, `i16` → sign/zero-extended to `i32`
-- `u8`, `u16` → zero-extended to `i32`
+- `bool`, `i8`, `i16` (and signed narrow-underlying-type enums) → sign/zero-extended to `i32`
+- `u8`, `u16` (and unsigned narrow-underlying-type enums) → zero-extended to `i32`
 - `f32` → extended to `f64`
 
 ---
@@ -144,4 +162,5 @@ clang -O2 main.c libkrust.o -o app
 - `libstd/` layouts and constants currently target **Linux x86_64 glibc (LP64)**. Porting to musl, macOS, or AArch64 requires target-specific struct definitions.
 - Only `x86_64` Linux has been executed end-to-end; `aarch64` AAPCS64 and Win64 have `TargetInfo` layout tests only.
 - In Krust's flat C-style namespace, structs whose names collide with POSIX functions are suffixed with `_t` (`stat_t`, `statvfs_t`, `sigaction_t`).
-- Struct fields named after Krust keywords are renamed (e.g., `SDL_Event.ev_type` instead of `type`).
+- Struct fields named after Krust keywords can now be written using raw identifiers (e.g., `r#type`). Existing `libstd/SDL3/sdl3.kr` retains `_opaque` placeholders and `ev_type` for backward compatibility.
+- Full C binding roadmap (static aggregate initializers, `#[cfg]`, modules, `extern "system"`/`"stdcall"`, `volatile`, atomics, bitfields, FAM, `long double`, SIMD, and `libclang`-based `krust-bindgen`) is tracked separately.

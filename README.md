@@ -21,7 +21,7 @@ Start at the [documentation index](file:///var/home/nkhoi/Projects/Krust/docs/RE
 - LLVM 23 development package (`llvm-config --cmakedir`)
 - `clang` or `cc` (used as the system linker and for C ABI interop tests)
 - Python 3 (runs the E2E, diagnostics, LLVM IR, and example smoke suites)
-- SDL3 development library *(optional, only required to build `examples/snake.kr`, `examples/tetris.kr`, and `tests/e2e/sdl3_abi_layout.kr`)*
+- SDL3 development library *(optional, only required to build `examples/snake.kr`, `examples/tetris.kr`, `examples/pong.kr`, `examples/breakout.kr`, and `tests/e2e/sdl3_abi_layout.kr`)*
 
 ## Quick Build & Test
 
@@ -44,7 +44,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Test suites: `unit_tests`, `e2e_tests`, `diagnostic_tests`, `llvm_ir_tests`, and `examples_smoke` (**67 checks total**).
+Test suites: `unit_tests`, `e2e_tests`, `diagnostic_tests`, `llvm_ir_tests`, and `examples_smoke` (**90 checks total**: 23 unit, 30 E2E, 25 diagnostics, 5 LLVM IR, 7 examples).
 
 ## Quick Usage
 
@@ -70,6 +70,8 @@ Test suites: `unit_tests`, `e2e_tests`, `diagnostic_tests`, `llvm_ir_tests`, and
 # Play the SDL3 example games (auto-links libSDL3)
 ./build/krustc examples/snake.kr -O2 -o snake && ./snake
 ./build/krustc examples/tetris.kr -O2 -o tetris && ./tetris
+./build/krustc examples/pong.kr -O2 -o pong && ./pong
+./build/krustc examples/breakout.kr -O2 -o breakout && ./breakout
 
 # Multi-file build and linking against C objects / libraries
 ./build/krustc main.kr helper.o -lm -o app
@@ -85,6 +87,6 @@ lib/               Implementations for each static library
 libstd/            C (libc/), POSIX & Linux (posix/), umbrella std.kr, and sdl3.kr
 tools/krustc/      CLI entry point
 docs/              User guides, language manual, ABI guide, architecture, EBNF grammar
-examples/          posix_demo, bitfield_and_fam, generics_and_match, snake, tetris
+examples/          posix_demo, bitfield_and_fam, generics_and_match, snake, tetris, pong, breakout
 tests/             C++ unit tests, E2E + C ABI interop + libstd, LLVM IR, Diagnostics
 ```
